@@ -427,6 +427,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     sessionId = parsed.sessionId,
                     configOptions = parsed.configOptions,
+                    availableModelIds = parsed.availableModelIds.ifEmpty { it.availableModelIds },
                     activeSubagents = emptyList(),
                     authRequired = false,
                     authInProgress = false,
@@ -434,6 +435,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     statusBanner = null
                 )
             }
+            refreshOrchestratorConfig()
             val savedModel = settingsRepo.preferencesFlow.first().selectedModel
             if (savedModel.isNotBlank() && savedModel != "default") {
                 val modelOpt = parsed.configOptions.firstOrNull {
@@ -1159,11 +1161,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             sessionId = parsed.sessionId.ifBlank { sessionId },
                             workspaceCwd = cwd,
                             configOptions = if (parsed.configOptions.isNotEmpty()) parsed.configOptions else state.configOptions,
+                            availableModelIds = parsed.availableModelIds.ifEmpty { state.availableModelIds },
                             messages = finalizedMessages,
                             isStreaming = false
                         )
                     }
                     refreshQuota()
+                    refreshOrchestratorConfig()
                 }.onFailure { err ->
                     activeAgentMessageId = null
                     activeUserMessageId = null
@@ -1250,7 +1254,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 put("value", value)
                             }
                         )
-                        if (currentOpt?.category == "model" || configId == "model") {
+                        val isModelOption = currentOpt?.category == "model" || configId == "model"
+                        if (isModelOption) {
                             settingsRepo.setSelectedModel(value)
                         }
                         val updated = AcpParser.parseConfigOptionsArray(resp.jsonObject["configOptions"])
@@ -1265,10 +1270,104 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             )
                         }
+                        if (isModelOption && OrchestratorModels.isOrchestratorModel(value)) {
+                            val curConfig = _uiState.value.orchestratorConfig
+                            if (curConfig.plannerModelId.isNotBlank()) {
+                                val (curPlannerFamily, curPlannerEffort) =
+                                    OrchestratorModels.splitModelAndEffort(curConfig.plannerModelId)
+                                val targetPlannerFamily = OrchestratorModels.defaultPlannerFamilyFor(value)
+                                if (!curPlannerFamily.equals(targetPlannerFamily, ignoreCase = true)) {
+                                    val efforts = OrchestratorModels.effortsForFamily(
+                                        targetPlannerFamily,
+                                        _uiState.value.availableModelIds
+                                    )
+                                    val clamped = OrchestratorModels.clampEffort(curPlannerEffort, efforts)
+                                    val nextExecutor = curConfig.executorModelId.ifBlank {
+                                        "${OrchestratorModels.defaultExecutorFamily()}-high"
+                                    }
+                                    updateOrchestratorConfig("$targetPlannerFamily-$clamped", nextExecutor)
+                                }
+                            }
+                        }
                     }
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(statusBanner = "Could not update option: ${err.message}") }
+            }
+        }
+    }
+
+    fun updateOrchestratorConfig(plannerModelId: String, executorModelId: String) {
+        val trimmedPlanner = plannerModelId.trim()
+        val trimmedExecutor = executorModelId.trim()
+        if (trimmedPlanner.isEmpty() || trimmedExecutor.isEmpty()) return
+
+        _uiState.update {
+            it.copy(
+                orchestratorConfig = OrchestratorConfig(
+                    plannerModelId = trimmedPlanner,
+                    executorModelId = trimmedExecutor
+                )
+            )
+        }
+
+        val profile = _uiState.value.activeProfile
+        viewModelScope.launch {
+            runCatching {
+                if (profile == null || profile.isStandalone) {
+                    val formatted = withContext(Dispatchers.IO) {
+                        val file = engineManager.cliSettingsFile
+                        file.parentFile?.mkdirs()
+                        val rootObj = if (file.exists()) {
+                            runCatching { org.json.JSONObject(file.readText()) }.getOrDefault(org.json.JSONObject())
+                        } else {
+                            org.json.JSONObject()
+                        }
+                        val orchObj = rootObj.optJSONObject("orchestrator") ?: org.json.JSONObject()
+                        orchObj.put("planner", trimmedPlanner)
+                        orchObj.put("executor", trimmedExecutor)
+                        rootObj.put("orchestrator", orchObj)
+                        val out = rootObj.toString(2) + "\n"
+                        file.writeText(out, Charsets.UTF_8)
+                        out
+                    }
+                    _uiState.update { it.copy(bridgeSettingsJson = formatted) }
+                } else {
+                    val patch = buildJsonObject {
+                        put("orchestrator", buildJsonObject {
+                            put("planner", trimmedPlanner)
+                            put("executor", trimmedExecutor)
+                        })
+                    }
+                    bridgeApi.patchConfig(profile, patch).onSuccess { cfg ->
+                        _uiState.update { it.copy(bridgeSettingsJson = cfg.toString()) }
+                    }
+                }
+
+                val stateSnapshot = _uiState.value
+                val sid = stateSnapshot.sessionId
+                val modelOpt = stateSnapshot.modelOption
+                if (!sid.isNullOrBlank() &&
+                    !stateSnapshot.isStreaming &&
+                    modelOpt != null &&
+                    !modelOpt.isLegacyModel &&
+                    OrchestratorModels.isOrchestratorModel(modelOpt.currentValue)
+                ) {
+                    runCatching {
+                        acpRequest(
+                            method = "session/set_config_option",
+                            params = buildJsonObject {
+                                put("sessionId", sid)
+                                put("configId", modelOpt.id)
+                                put("value", modelOpt.currentValue)
+                            }
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusBanner = "Could not save orchestrator thinking level: ${err.message}")
+                }
             }
         }
     }
@@ -1403,7 +1502,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSheet(sheet: ActiveSheet) {
-        if (sheet == ActiveSheet.MODE_MODEL) refreshQuota()
+        if (sheet == ActiveSheet.MODE_MODEL) {
+            refreshQuota()
+            refreshOrchestratorConfig()
+        }
         if (sheet == ActiveSheet.DIFF) refreshDiff()
         if (sheet == ActiveSheet.AGENTS_MCP) refreshConfig()
         _uiState.update { it.copy(activeSheet = sheet) }
@@ -1457,7 +1559,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(isLoadingQuota = true) }
         viewModelScope.launch {
             if (profile.isStandalone) {
-                val res = quotaClient.fetchQuota(engineManager.homeDir)
+                val res = quotaClient.fetchQuota(engineManager)
                 _uiState.update { it.copy(quotaSummary = res, isLoadingQuota = false) }
             } else {
                 bridgeApi.getQuota(profile)
@@ -1514,23 +1616,38 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshConfig() {
-        val profile = _uiState.value.activeProfile ?: return
-        if (profile.isStandalone) {
+    private fun refreshOrchestratorConfig() {
+        val profile = _uiState.value.activeProfile
+        if (profile == null || profile.isStandalone) {
             viewModelScope.launch {
                 val text = withContext(Dispatchers.IO) {
                     val settingsFile = engineManager.cliSettingsFile
                     if (settingsFile.exists()) runCatching { settingsFile.readText() }.getOrDefault("{}") else "{}"
                 }
-                _uiState.update { it.copy(bridgeSettingsJson = text) }
+                _uiState.update {
+                    it.copy(
+                        bridgeSettingsJson = text,
+                        orchestratorConfig = OrchestratorModels.parseOrchestratorConfig(text)
+                    )
+                }
             }
         } else {
             viewModelScope.launch {
                 bridgeApi.getConfig(profile).onSuccess { cfg ->
-                    _uiState.update { it.copy(bridgeSettingsJson = cfg.toString()) }
+                    val raw = cfg.toString()
+                    _uiState.update {
+                        it.copy(
+                            bridgeSettingsJson = raw,
+                            orchestratorConfig = OrchestratorModels.parseOrchestratorConfig(raw)
+                        )
+                    }
                 }
             }
         }
+    }
+
+    fun refreshConfig() {
+        refreshOrchestratorConfig()
         refreshMarketplaceAndPlugins()
     }
 

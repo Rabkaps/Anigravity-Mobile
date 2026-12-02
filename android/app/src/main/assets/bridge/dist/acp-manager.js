@@ -36,17 +36,55 @@ function parseOptionalNumber(val) {
     }
     return undefined;
 }
-function parseBucketObject(raw) {
+function sanitizeResetTime(raw) {
+    if (typeof raw !== "string")
+        return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed)
+        return undefined;
+    const ms = Date.parse(trimmed);
+    if (!Number.isFinite(ms) || ms <= 0)
+        return undefined;
+    return trimmed;
+}
+function parseGroupModelNames(groupDescription) {
+    if (!groupDescription)
+        return [];
+    const marker = "models within this group:";
+    const idx = groupDescription.toLowerCase().indexOf(marker);
+    if (idx < 0)
+        return [];
+    return groupDescription
+        .slice(idx + marker.length)
+        .split(",")
+        .map((s) => s.trim().replace(/\.$/, ""))
+        .filter((s) => s.length > 0);
+}
+function isWeeklyBucket(bucket) {
+    return bucket.window?.toLowerCase() === "weekly" || bucket.bucketId.toLowerCase().includes("weekly");
+}
+function isFiveHourBucket(bucket) {
+    return bucket.window?.toLowerCase() === "5h" || bucket.bucketId.toLowerCase().includes("5h");
+}
+function parseBucketObject(raw, groupMeta) {
     if (!raw || typeof raw !== "object")
         return null;
     const obj = raw;
-    const bucketId = typeof obj.bucketId === "string" ? obj.bucketId : "";
-    const displayName = typeof obj.displayName === "string" ? obj.displayName : bucketId;
+    const bucketId = typeof obj.bucketId === "string"
+        ? obj.bucketId
+        : typeof obj.id === "string"
+            ? obj.id
+            : "";
+    const displayName = typeof obj.displayName === "string"
+        ? obj.displayName
+        : typeof obj.name === "string"
+            ? obj.name
+            : bucketId;
     if (!bucketId && !displayName)
         return null;
     const disabled = Boolean(obj.disabled);
-    const resetTime = typeof obj.resetTime === "string" ? obj.resetTime : undefined;
-    let remainingFraction = parseOptionalNumber(obj.remainingFraction);
+    const resetTime = sanitizeResetTime(obj.resetTime ?? obj.reset_time);
+    let remainingFraction = parseOptionalNumber(obj.remainingFraction ?? obj.remaining_fraction);
     // Proto3 JSON omits 0 floats on the wire; a bucket with resetTime and !disabled has 0 remaining.
     if (remainingFraction === undefined && resetTime && !disabled) {
         remainingFraction = 0;
@@ -56,10 +94,110 @@ function parseBucketObject(raw) {
         displayName: displayName || bucketId,
         description: typeof obj.description === "string" ? obj.description : undefined,
         window: typeof obj.window === "string" ? obj.window : undefined,
+        groupName: groupMeta?.groupName ??
+            (typeof obj.groupName === "string" ? obj.groupName : undefined),
+        groupDescription: groupMeta?.groupDescription ??
+            (typeof obj.groupDescription === "string" ? obj.groupDescription : undefined),
         remainingFraction,
-        remainingAmount: parseOptionalNumber(obj.remainingAmount),
+        remainingAmount: parseOptionalNumber(obj.remainingAmount ?? obj.remaining_amount),
         resetTime,
         disabled,
+    };
+}
+/**
+ * Normalizes `agy -p "/quota" --output-format json` responses (containing weekly + 5h
+ * buckets for both Gemini Models and 3P/Claude/GPT groups) into QuotaSummaryResponse.
+ */
+export function parseCliQuotaJson(raw, meta) {
+    if (!raw || typeof raw !== "object")
+        return null;
+    const root = raw;
+    if (root.status === "ERROR")
+        return null;
+    const commandObj = root.command && typeof root.command === "object"
+        ? root.command
+        : null;
+    const data = commandObj?.data && typeof commandObj.data === "object"
+        ? commandObj.data
+        : root;
+    const hasGroups = Array.isArray(data.groups);
+    const hasBuckets = Array.isArray(data.buckets);
+    if (!hasGroups && !hasBuckets)
+        return null;
+    const bucketMap = new Map();
+    const models = {};
+    const recordGroupPool = (groupBuckets, groupName, groupDescription) => {
+        if (groupBuckets.length === 0)
+            return;
+        const fiveHour = groupBuckets.find((b) => isFiveHourBucket(b)) ??
+            groupBuckets.find((b) => !isWeeklyBucket(b));
+        const weekly = groupBuckets.find((b) => isWeeklyBucket(b));
+        const poolEntry = {
+            modelId: (fiveHour ?? weekly ?? groupBuckets[0]).bucketId,
+            displayName: groupName,
+            remainingFraction: fiveHour?.remainingFraction,
+            resetTime: fiveHour?.resetTime,
+            weeklyRemainingFraction: weekly?.remainingFraction,
+            weeklyResetTime: weekly?.resetTime,
+            quotaBucketName: groupName,
+            disabled: groupBuckets.every((b) => b.disabled),
+        };
+        const hint = `${groupName ?? ""} ${groupBuckets.map((b) => b.bucketId).join(" ")}`.toLowerCase();
+        if (hint.includes("gemini")) {
+            models["__gemini_pool__"] = poolEntry;
+        }
+        if (hint.includes("claude") || hint.includes("gpt") || hint.includes("3p")) {
+            models["__3p_pool__"] = poolEntry;
+        }
+        for (const modelName of parseGroupModelNames(groupDescription)) {
+            models[modelName.toLowerCase()] = { ...poolEntry, displayName: modelName };
+        }
+    };
+    if (Array.isArray(data.buckets)) {
+        for (const rawBucket of data.buckets) {
+            const parsed = parseBucketObject(rawBucket);
+            if (parsed && !bucketMap.has(parsed.bucketId)) {
+                bucketMap.set(parsed.bucketId, parsed);
+            }
+        }
+    }
+    if (Array.isArray(data.groups)) {
+        for (const rawGrp of data.groups) {
+            if (!rawGrp || typeof rawGrp !== "object")
+                continue;
+            const grp = rawGrp;
+            const groupName = typeof grp.name === "string"
+                ? grp.name
+                : typeof grp.displayName === "string"
+                    ? grp.displayName
+                    : undefined;
+            const groupDescription = typeof grp.description === "string" ? grp.description : undefined;
+            const groupBuckets = [];
+            if (Array.isArray(grp.buckets)) {
+                for (const rawBucket of grp.buckets) {
+                    const parsed = parseBucketObject(rawBucket, { groupName, groupDescription });
+                    if (parsed) {
+                        groupBuckets.push(parsed);
+                        if (!bucketMap.has(parsed.bucketId)) {
+                            bucketMap.set(parsed.bucketId, parsed);
+                        }
+                    }
+                }
+            }
+            recordGroupPool(groupBuckets, groupName, groupDescription);
+        }
+    }
+    const buckets = Array.from(bucketMap.values());
+    if (buckets.length === 0)
+        return null;
+    return {
+        ok: !meta?.error,
+        email: meta?.email,
+        authMethod: meta?.authMethod,
+        description: typeof data.description === "string" ? data.description : undefined,
+        buckets,
+        models,
+        error: meta?.error,
     };
 }
 /**
@@ -68,8 +206,8 @@ function parseBucketObject(raw) {
  */
 export function parseQuotaPayloads(fetchModelsJson, quotaSummaryJson, meta) {
     const bucketMap = new Map();
-    const addBucket = (raw) => {
-        const parsed = parseBucketObject(raw);
+    const addBucket = (raw, groupMeta) => {
+        const parsed = parseBucketObject(raw, groupMeta);
         if (parsed && !bucketMap.has(parsed.bucketId)) {
             bucketMap.set(parsed.bucketId, parsed);
         }
@@ -81,14 +219,32 @@ export function parseQuotaPayloads(fetchModelsJson, quotaSummaryJson, meta) {
         }
         if (Array.isArray(quotaSummaryJson.groups)) {
             for (const grp of quotaSummaryJson.groups) {
-                if (grp && typeof grp === "object" && Array.isArray(grp.buckets)) {
-                    for (const b of grp.buckets) {
-                        addBucket(b);
+                if (grp && typeof grp === "object") {
+                    const grpObj = grp;
+                    const groupName = typeof grpObj.displayName === "string"
+                        ? grpObj.displayName
+                        : typeof grpObj.name === "string"
+                            ? grpObj.name
+                            : undefined;
+                    const groupDescription = typeof grpObj.description === "string" ? grpObj.description : undefined;
+                    if (Array.isArray(grpObj.buckets)) {
+                        for (const b of grpObj.buckets) {
+                            addBucket(b, { groupName, groupDescription });
+                        }
                     }
                 }
             }
         }
     }
+    const allBuckets = Array.from(bucketMap.values());
+    const isGeminiBucket = (b) => b.bucketId.toLowerCase().startsWith("gemini") || (b.groupName ?? "").toLowerCase().includes("gemini");
+    const isThreePBucket = (b) => {
+        const hint = `${b.bucketId} ${b.groupName ?? ""}`.toLowerCase();
+        return hint.includes("3p") || hint.includes("claude") || hint.includes("gpt");
+    };
+    const geminiWeekly = allBuckets.find((b) => isGeminiBucket(b) && isWeeklyBucket(b));
+    const threePWeekly = allBuckets.find((b) => isThreePBucket(b) && isWeeklyBucket(b));
+    const threeP5h = allBuckets.find((b) => isThreePBucket(b) && isFiveHourBucket(b));
     const models = {};
     const rawModels = fetchModelsJson?.models && typeof fetchModelsJson.models === "object"
         ? fetchModelsJson.models
@@ -104,21 +260,28 @@ export function parseQuotaPayloads(fetchModelsJson, quotaSummaryJson, meta) {
         const beyondInfo = details.beyondModelInfo && typeof details.beyondModelInfo === "object"
             ? details.beyondModelInfo
             : null;
-        const resetTime = typeof quotaInfo?.resetTime === "string" ? quotaInfo.resetTime : undefined;
+        const resetTime = sanitizeResetTime(quotaInfo?.resetTime);
         let remainingFraction = parseOptionalNumber(quotaInfo?.remainingFraction);
         if (remainingFraction === undefined && quotaInfo && resetTime && !disabled) {
             remainingFraction = 0;
         }
+        const lowerKey = modelKey.toLowerCase();
+        const weeklyBucket = lowerKey.startsWith("gemini")
+            ? geminiWeekly
+            : lowerKey.startsWith("claude") || lowerKey.startsWith("gpt")
+                ? threePWeekly
+                : undefined;
         const entry = {
             modelId: modelKey,
             displayName: typeof details.displayName === "string" ? details.displayName : undefined,
             remainingFraction,
             resetTime,
+            weeklyRemainingFraction: weeklyBucket?.remainingFraction,
+            weeklyResetTime: weeklyBucket?.resetTime,
             quotaBucketName: typeof beyondInfo?.quotaBucketName === "string" ? beyondInfo.quotaBucketName : undefined,
             disabled,
         };
         models[modelKey] = entry;
-        const lowerKey = modelKey.toLowerCase();
         if (!(lowerKey in models)) {
             models[lowerKey] = entry;
         }
@@ -142,23 +305,45 @@ export function parseQuotaPayloads(fetchModelsJson, quotaSummaryJson, meta) {
     const geminiPoolEntry = preferredTierIds.map((id) => models[id]).find((m) => m && m.remainingFraction !== undefined) ??
         Object.values(models).find((m) => m.modelId.toLowerCase().startsWith("gemini-") && m.remainingFraction !== undefined);
     if (geminiPoolEntry) {
-        models["__gemini_pool__"] = geminiPoolEntry;
-        if (!bucketMap.has("gemini-models")) {
+        models["__gemini_pool__"] = {
+            ...geminiPoolEntry,
+            weeklyRemainingFraction: geminiPoolEntry.weeklyRemainingFraction ?? geminiWeekly?.remainingFraction,
+            weeklyResetTime: geminiPoolEntry.weeklyResetTime ?? geminiWeekly?.resetTime,
+        };
+        const hasGemini5hBucket = allBuckets.some((b) => b.bucketId.toLowerCase() === "gemini-models" ||
+            b.bucketId.toLowerCase() === "gemini-5h" ||
+            ((b.groupName ?? "").toLowerCase() === "gemini models" && isFiveHourBucket(b)));
+        if (!hasGemini5hBucket && !bucketMap.has("gemini-models")) {
             bucketMap.set("gemini-models", {
                 bucketId: "gemini-models",
-                displayName: "Gemini Models",
-                window: "1P Pool",
+                displayName: "Five Hour Limit Remaining",
+                window: "5h",
+                groupName: "Gemini Models",
                 remainingFraction: geminiPoolEntry.remainingFraction,
                 resetTime: geminiPoolEntry.resetTime,
                 disabled: geminiPoolEntry.disabled,
             });
         }
     }
+    if (threeP5h || threePWeekly) {
+        const refBucket = threeP5h ?? threePWeekly;
+        models["__3p_pool__"] = {
+            modelId: refBucket.bucketId,
+            displayName: refBucket.groupName ?? "Claude and GPT models",
+            remainingFraction: threeP5h?.remainingFraction,
+            resetTime: threeP5h?.resetTime,
+            weeklyRemainingFraction: threePWeekly?.remainingFraction,
+            weeklyResetTime: threePWeekly?.resetTime,
+            quotaBucketName: refBucket.groupName,
+            disabled: Boolean(threeP5h?.disabled && threePWeekly?.disabled),
+        };
+    }
     const buckets = Array.from(bucketMap.values());
     return {
         ok: !meta?.error && (buckets.length > 0 || Object.keys(models).length > 0),
         email: meta?.email,
         authMethod: meta?.authMethod,
+        description: typeof quotaSummaryJson?.description === "string" ? quotaSummaryJson.description : undefined,
         buckets,
         models,
         error: meta?.error,
@@ -441,15 +626,45 @@ export class AcpManager extends EventEmitter {
         }
     }
     async getQuotaSummary() {
+        let email;
+        let authMethod;
+        let accessToken = "";
         try {
             const rawFile = await fs.readFile(getAgyOAuthTokenPath(), "utf8");
             const outer = JSON.parse(rawFile);
             const tokObj = typeof outer.token === "string"
                 ? JSON.parse(outer.token)
                 : outer.token;
-            const accessToken = typeof tokObj?.access_token === "string" ? tokObj.access_token : "";
-            const email = typeof outer.id_token_email === "string" ? outer.id_token_email : undefined;
-            const authMethod = typeof outer.auth_method === "string" ? outer.auth_method : undefined;
+            accessToken = typeof tokObj?.access_token === "string" ? tokObj.access_token : "";
+            email = typeof outer.id_token_email === "string" ? outer.id_token_email : undefined;
+            authMethod = typeof outer.auth_method === "string" ? outer.auth_method : undefined;
+        }
+        catch {
+            // Token file may be absent or encrypted; CLI quota command can still succeed.
+        }
+        try {
+            const { stdout } = await execFileAsync(this.agyBin, ["-p", "/quota", "--output-format", "json"], { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 });
+            const lines = stdout
+                .split(/\r?\n/)
+                .map((line) => line.trim())
+                .filter((line) => line.startsWith("{") && line.endsWith("}"));
+            for (let i = lines.length - 1; i >= 0; i--) {
+                try {
+                    const parsedJson = JSON.parse(lines[i]);
+                    const cliQuota = parseCliQuotaJson(parsedJson, { email, authMethod });
+                    if (cliQuota?.ok) {
+                        return cliQuota;
+                    }
+                }
+                catch {
+                    // Ignore malformed candidate line and check earlier ones.
+                }
+            }
+        }
+        catch {
+            // Fall back to direct HTTP quota endpoints below.
+        }
+        try {
             if (!accessToken) {
                 return {
                     ok: false,

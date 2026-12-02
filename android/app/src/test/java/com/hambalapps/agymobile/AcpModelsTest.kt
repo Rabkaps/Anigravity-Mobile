@@ -1,14 +1,22 @@
 package com.hambalapps.agymobile
 
+import com.hambalapps.agymobile.data.acp.AcpConfigChoice
+import com.hambalapps.agymobile.data.acp.AcpConfigOption
 import com.hambalapps.agymobile.data.acp.AcpParser
 import com.hambalapps.agymobile.data.acp.AcpSessionEvent
 import com.hambalapps.agymobile.data.acp.QuotaSummaryResponse
+import com.hambalapps.agymobile.data.engine.QuotaClient
 import com.hambalapps.agymobile.ui.chat.ChatUiState
+import com.hambalapps.agymobile.ui.chat.OrchestratorConfig
+import com.hambalapps.agymobile.ui.chat.OrchestratorModels
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -259,5 +267,192 @@ class AcpModelsTest {
 
         val geminiPoolFallback = state.quotaForModelChoice("gemini-4-neon", "Gemini 4 Neon")
         assertEquals(0.82, geminiPoolFallback?.remainingFraction ?: -1.0, 0.001)
+    }
+
+    @Test
+    fun parseCliQuotaJson_parsesWeeklyAndFiveHourBucketsAndMatchesModels() {
+        val raw = """
+            {
+              "conversation_id": "",
+              "status": "SUCCESS",
+              "command": {
+                "name": "usage",
+                "data": {
+                  "description": "Within each group, models share a weekly limit and a 5-hour limit.",
+                  "groups": [
+                    {
+                      "name": "Gemini Models",
+                      "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon)",
+                      "buckets": [
+                        {
+                          "id": "gemini-weekly",
+                          "name": "Weekly Limit Remaining",
+                          "window": "weekly",
+                          "remaining_fraction": 0.78,
+                          "reset_time": "2026-12-08T06:37:51Z"
+                        },
+                        {
+                          "id": "gemini-5h",
+                          "name": "Five Hour Limit Remaining",
+                          "window": "5h",
+                          "remaining_fraction": 0.46,
+                          "reset_time": "2026-12-02T12:09:32Z"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "Claude and GPT models",
+                      "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+                      "buckets": [
+                        {
+                          "id": "3p-weekly",
+                          "name": "Weekly Limit Remaining",
+                          "window": "weekly",
+                          "remaining_fraction": 1,
+                          "reset_time": "1970-01-01T00:00:00Z"
+                        },
+                        {
+                          "id": "3p-5h",
+                          "name": "Five Hour Limit Remaining",
+                          "window": "5h",
+                          "remaining_fraction": 0.92,
+                          "reset_time": "2026-12-02T14:00:00Z"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val summary = QuotaClient.parseCliQuotaJson(raw, email = "dev@example.com")
+        assertNotNull(summary)
+        summary!!
+        assertTrue(summary.ok)
+        assertEquals(4, summary.buckets.size)
+        assertEquals("Gemini Models", summary.buckets[0].groupName)
+        assertEquals("2026-12-08T06:37:51Z", summary.buckets[0].resetTime)
+        assertNull(summary.buckets[2].resetTime)
+
+        val state = ChatUiState(quotaSummary = summary)
+        val orchQuota = state.quotaForModelChoice("gemini-pro-orchestrator-neon", "Orchestrator (Neon)")
+        assertNotNull(orchQuota)
+        assertEquals(0.46, orchQuota!!.remainingFraction ?: -1.0, 0.001)
+        assertEquals(0.78, orchQuota.weeklyRemainingFraction ?: -1.0, 0.001)
+        assertEquals("2026-12-08T06:37:51Z", orchQuota.weeklyResetTime)
+
+        val claudeQuota = state.quotaForModelChoice("claude-opus-5-5", "Claude Opus 5.5")
+        assertNotNull(claudeQuota)
+        assertEquals(0.92, claudeQuota!!.remainingFraction ?: -1.0, 0.001)
+        assertEquals(1.0, claudeQuota.weeklyRemainingFraction ?: -1.0, 0.001)
+        assertNull(claudeQuota.weeklyResetTime)
+    }
+
+    @Test
+    fun parseSessionSetupResult_preservesAvailableModelIdsAlongsideConfigOptions() {
+        val raw = """
+            {
+              "sessionId": "sess-orch",
+              "models": {
+                "currentModelId": "gemini-pro-orchestrator-neon",
+                "availableModels": [
+                  { "modelId": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)" },
+                  { "modelId": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)" },
+                  { "modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)" },
+                  { "modelId": "gemini-4-neon-xhigh", "name": "Gemini 4 Neon (XHigh)" },
+                  { "modelId": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)" },
+                  { "modelId": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)" }
+                ]
+              },
+              "configOptions": [
+                {
+                  "id": "model",
+                  "name": "Model",
+                  "category": "model",
+                  "type": "select",
+                  "currentValue": "gemini-pro-orchestrator-neon",
+                  "options": [
+                    { "value": "gemini-4-neon", "name": "Gemini 4 Neon" },
+                    { "value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)" }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val setup = AcpParser.parseSessionSetupResult(json.parseToJsonElement(raw))
+        assertEquals("sess-orch", setup.sessionId)
+        assertEquals(1, setup.configOptions.size)
+        assertEquals(6, setup.availableModelIds.size)
+        assertTrue("gemini-4-neon-xhigh" in setup.availableModelIds)
+    }
+
+    @Test
+    fun orchestratorModels_resolvesEffortsDefaultsAndSettingsJson() {
+        assertTrue(OrchestratorModels.isOrchestratorModel("gemini-pro-orchestrator-neon"))
+        assertTrue(OrchestratorModels.isOrchestratorModel("gemini-pro-orchestrator"))
+        assertFalse(OrchestratorModels.isOrchestratorModel("gemini-4-neon"))
+
+        assertEquals("gemini-4-neon", OrchestratorModels.defaultPlannerFamilyFor("gemini-pro-orchestrator-neon"))
+        assertEquals("gemini-4-carbon", OrchestratorModels.defaultPlannerFamilyFor("gemini-pro-orchestrator"))
+        assertEquals("gemini-4-argon", OrchestratorModels.defaultPlannerFamilyFor("gemini-pro-orchestrator-argon"))
+        assertEquals("gemini-4-hydrogen", OrchestratorModels.defaultExecutorFamily())
+
+        val (family, effort) = OrchestratorModels.splitModelAndEffort("gemini-4-neon-xhigh")
+        assertEquals("gemini-4-neon", family)
+        assertEquals("xhigh", effort)
+
+        val (plainFamily, defaultEffort) = OrchestratorModels.splitModelAndEffort("gemini-4-carbon")
+        assertEquals("gemini-4-carbon", plainFamily)
+        assertEquals("high", defaultEffort)
+
+        val available = listOf(
+            "gemini-4-neon-low",
+            "gemini-4-neon-medium",
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "gemini-4-carbon-low",
+            "gemini-4-carbon-medium",
+            "gemini-4-carbon-high"
+        )
+        val neonEfforts = OrchestratorModels.effortsForFamily("gemini-4-neon", available)
+        assertEquals(listOf("low", "medium", "high", "xhigh"), neonEfforts.map { it.value })
+        val carbonEfforts = OrchestratorModels.effortsForFamily("gemini-4-carbon", available)
+        assertEquals(listOf("low", "medium", "high"), carbonEfforts.map { it.value })
+        assertEquals("high", OrchestratorModels.clampEffort("xhigh", carbonEfforts))
+
+        val parsedCfg = OrchestratorModels.parseOrchestratorConfig(
+            """{"agentMode":"auto","orchestrator":{"planner":"gemini-4-neon-medium","executor":"gemini-4-hydrogen-low"}}"""
+        )
+        assertEquals("gemini-4-neon-medium", parsedCfg.plannerModelId)
+        assertEquals("gemini-4-hydrogen-low", parsedCfg.executorModelId)
+
+        val state = ChatUiState(
+            configOptions = listOf(
+                AcpConfigOption(
+                    id = "model",
+                    name = "Model",
+                    category = "model",
+                    currentValue = "gemini-pro-orchestrator-neon",
+                    options = listOf(
+                        AcpConfigChoice("gemini-4-neon", "Gemini 4 Neon"),
+                        AcpConfigChoice("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+                        AcpConfigChoice("gemini-pro-orchestrator-neon", "Orchestrator (Neon)")
+                    )
+                )
+            ),
+            availableModelIds = available,
+            orchestratorConfig = OrchestratorConfig(
+                plannerModelId = "gemini-4-neon-xhigh",
+                executorModelId = "gemini-4-hydrogen-medium"
+            )
+        )
+        assertTrue(state.isOrchestratorSelected)
+        assertEquals("gemini-4-neon", state.activeOrchestratorPlannerFamily)
+        assertEquals("xhigh", state.activeOrchestratorPlannerEffort)
+        assertEquals("Extra", state.activeEffortLabel)
+        assertEquals("gemini-4-hydrogen", state.activeOrchestratorExecutorFamily)
+        assertEquals("medium", state.activeOrchestratorExecutorEffort)
     }
 }

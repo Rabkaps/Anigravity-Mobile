@@ -6,6 +6,15 @@ export declare function getAgySessionsDir(): string;
 export declare function getAgyOAuthTokenPath(): string;
 export declare function stripModelEffortSuffix(modelId: string): string;
 /**
+ * Normalizes `agy -p "/quota" --output-format json` responses (containing weekly + 5h
+ * buckets for both Gemini Models and 3P/Claude/GPT groups) into QuotaSummaryResponse.
+ */
+export declare function parseCliQuotaJson(raw: unknown, meta?: {
+    email?: string;
+    authMethod?: string;
+    error?: string;
+}): QuotaSummaryResponse | null;
+/**
  * Normalizes Google Cloud Code `/v1internal:fetchAvailableModels` and
  * `/v1internal:retrieveUserQuotaSummary` responses into a compact UI-friendly payload.
  */

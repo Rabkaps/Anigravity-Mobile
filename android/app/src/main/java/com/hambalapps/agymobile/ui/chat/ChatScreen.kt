@@ -507,7 +507,10 @@ fun ChatScreen(
             onLogout = viewModel::logoutFromAgent,
             connectionState = state.connectionState,
             profileName = state.activeProfile?.name ?: "Local",
-            onOpenSettings = { viewModel.openSheet(ActiveSheet.SETTINGS) }
+            onOpenSettings = { viewModel.openSheet(ActiveSheet.SETTINGS) },
+            availableModelIds = state.availableModelIds,
+            orchestratorConfig = state.orchestratorConfig,
+            onUpdateOrchestratorConfig = viewModel::updateOrchestratorConfig
         )
         ActiveSheet.DIFF -> DiffViewerSheet(
             files = state.diffFiles,

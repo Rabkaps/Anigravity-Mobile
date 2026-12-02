@@ -99,7 +99,8 @@ data class AcpConfigOption(
 
 data class AcpSessionSetupResult(
     val sessionId: String,
-    val configOptions: List<AcpConfigOption>
+    val configOptions: List<AcpConfigOption>,
+    val availableModelIds: List<String> = emptyList()
 )
 
 data class AcpElicitationField(
@@ -167,6 +168,8 @@ data class ModelQuotaInfo(
     val displayName: String? = null,
     val remainingFraction: Double? = null,
     val resetTime: String? = null,
+    val weeklyRemainingFraction: Double? = null,
+    val weeklyResetTime: String? = null,
     val quotaBucketName: String? = null,
     val disabled: Boolean = false
 )
@@ -177,6 +180,8 @@ data class QuotaBucketInfo(
     val displayName: String,
     val description: String? = null,
     val window: String? = null,
+    val groupName: String? = null,
+    val groupDescription: String? = null,
     val remainingFraction: Double? = null,
     val remainingAmount: Double? = null,
     val resetTime: String? = null,
@@ -188,6 +193,7 @@ data class QuotaSummaryResponse(
     val ok: Boolean = false,
     val email: String? = null,
     val authMethod: String? = null,
+    val description: String? = null,
     val buckets: List<QuotaBucketInfo> = emptyList(),
     val models: Map<String, ModelQuotaInfo> = emptyMap(),
     val error: String? = null
@@ -349,7 +355,21 @@ object AcpParser {
             }
         }
 
-        return AcpSessionSetupResult(sessionId = sessionId, configOptions = parsedOptions)
+        val availableModelIds = obj["models"]?.asObjectOrNull()
+            ?.get("availableModels")?.asArrayOrNull()
+            ?.mapNotNull { elem ->
+                val m = elem.asObjectOrNull() ?: return@mapNotNull null
+                m["modelId"]?.asPrimitiveOrNull()?.contentOrNull
+                    ?: m["id"]?.asPrimitiveOrNull()?.contentOrNull
+            }
+            ?.distinct()
+            .orEmpty()
+
+        return AcpSessionSetupResult(
+            sessionId = sessionId,
+            configOptions = parsedOptions,
+            availableModelIds = availableModelIds
+        )
     }
 
     fun parseConfigOptionsArray(elem: JsonElement?): List<AcpConfigOption> {

@@ -26,6 +26,8 @@ import com.hambalapps.agymobile.data.acp.AcpConfigChoice
 import com.hambalapps.agymobile.data.acp.AcpConfigOption
 import com.hambalapps.agymobile.data.acp.HealthResponse
 import com.hambalapps.agymobile.data.acp.ModelQuotaInfo
+import com.hambalapps.agymobile.data.acp.QuotaBucketInfo
+import com.hambalapps.agymobile.data.acp.QuotaSummaryResponse
 import com.hambalapps.agymobile.data.acp.SessionSummary
 import com.hambalapps.agymobile.data.local.AppPreferences
 import com.hambalapps.agymobile.data.local.ConnectionProfile
@@ -416,21 +418,64 @@ fun ModeAndModelSheetPreview(
                             id = "model",
                             name = "Model",
                             category = "model",
-                            currentValue = "gemini-2.5-pro",
+                            currentValue = "gemini-pro-orchestrator-neon",
                             options = listOf(
-                                AcpConfigChoice("gemini-2.5-pro", "Gemini 2.5 Pro", "Deep reasoning and code edits"),
-                                AcpConfigChoice("gemini-2.5-flash", "Gemini 2.5 Flash", "Fast responses and quick checks"),
-                                AcpConfigChoice("claude-sonnet", "Claude Sonnet", "Balanced coding and review")
+                                AcpConfigChoice("gemini-4-neon", "Gemini 4 Neon", "Deep reasoning and code edits"),
+                                AcpConfigChoice("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", "Planner + executor workflow"),
+                                AcpConfigChoice("claude-sonnet-5-5", "Claude Sonnet 5.5", "Balanced coding and review")
                             )
                         )
                     ),
                     usedTokens = 48_000,
                     maxTokens = 200_000,
+                    quotaSummary = QuotaSummaryResponse(
+                        ok = true,
+                        email = "dev@example.com",
+                        buckets = listOf(
+                            QuotaBucketInfo(
+                                bucketId = "gemini-5h",
+                                displayName = "Five Hour Limit Remaining",
+                                window = "5h",
+                                groupName = "Gemini Models",
+                                remainingFraction = 0.82
+                            ),
+                            QuotaBucketInfo(
+                                bucketId = "gemini-weekly",
+                                displayName = "Weekly Limit Remaining",
+                                window = "weekly",
+                                groupName = "Gemini Models",
+                                remainingFraction = 0.78
+                            ),
+                            QuotaBucketInfo(
+                                bucketId = "3p-5h",
+                                displayName = "Five Hour Limit Remaining",
+                                window = "5h",
+                                groupName = "Claude and GPT models",
+                                remainingFraction = 0.48
+                            ),
+                            QuotaBucketInfo(
+                                bucketId = "3p-weekly",
+                                displayName = "Weekly Limit Remaining",
+                                window = "weekly",
+                                groupName = "Claude and GPT models",
+                                remainingFraction = 0.90
+                            )
+                        )
+                    ),
                     quotaLookup = { value, _ ->
-                        when (value) {
-                            "gemini-2.5-pro" -> ModelQuotaInfo(value, "Gemini 2.5 Pro", 0.82, null)
-                            "gemini-2.5-flash" -> ModelQuotaInfo(value, "Gemini 2.5 Flash", 0.95, null)
-                            else -> ModelQuotaInfo(value, "Claude Sonnet", 0.48, null)
+                        when {
+                            value.contains("gemini") -> ModelQuotaInfo(
+                                modelId = value,
+                                displayName = value,
+                                remainingFraction = 0.82,
+                                weeklyRemainingFraction = 0.78
+                            )
+                            else -> ModelQuotaInfo(
+                                modelId = value,
+                                displayName = "Claude Sonnet 5.5",
+                                remainingFraction = 0.48,
+                                weeklyRemainingFraction = 0.90
+                            )
                         }
                     },
                     permissionPolicy = "auto",

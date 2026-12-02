@@ -3,6 +3,7 @@ package com.hambalapps.agymobile.ui.sheets
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +45,8 @@ import com.hambalapps.agymobile.data.acp.AcpConfigOption
 import com.hambalapps.agymobile.data.acp.ModelQuotaInfo
 import com.hambalapps.agymobile.data.acp.QuotaBucketInfo
 import com.hambalapps.agymobile.data.acp.QuotaSummaryResponse
+import com.hambalapps.agymobile.ui.chat.OrchestratorConfig
+import com.hambalapps.agymobile.ui.chat.OrchestratorModels
 import com.hambalapps.agymobile.ui.components.BridgeConnectionState
 import com.hambalapps.agymobile.ui.components.ConnectedButtonGroup
 import com.hambalapps.agymobile.ui.components.ExpressiveLoadingIndicator
@@ -71,7 +75,10 @@ fun ModeAndModelSheet(
     onLogout: () -> Unit = {},
     connectionState: BridgeConnectionState = BridgeConnectionState.DISCONNECTED,
     profileName: String = "Local",
-    onOpenSettings: () -> Unit = {}
+    onOpenSettings: () -> Unit = {},
+    availableModelIds: List<String> = emptyList(),
+    orchestratorConfig: OrchestratorConfig = OrchestratorConfig(),
+    onUpdateOrchestratorConfig: (plannerModelId: String, executorModelId: String) -> Unit = { _, _ -> }
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -95,7 +102,10 @@ fun ModeAndModelSheet(
             onLogout = onLogout,
             connectionState = connectionState,
             profileName = profileName,
-            onOpenSettings = onOpenSettings
+            onOpenSettings = onOpenSettings,
+            availableModelIds = availableModelIds,
+            orchestratorConfig = orchestratorConfig,
+            onUpdateOrchestratorConfig = onUpdateOrchestratorConfig
         )
     }
 }
@@ -118,7 +128,10 @@ internal fun ModeAndModelSheetContent(
     onLogout: () -> Unit = {},
     connectionState: BridgeConnectionState = BridgeConnectionState.DISCONNECTED,
     profileName: String = "Local",
-    onOpenSettings: () -> Unit = {}
+    onOpenSettings: () -> Unit = {},
+    availableModelIds: List<String> = emptyList(),
+    orchestratorConfig: OrchestratorConfig = OrchestratorConfig(),
+    onUpdateOrchestratorConfig: (plannerModelId: String, executorModelId: String) -> Unit = { _, _ -> }
 ) {
     val contextRatio = if (maxTokens > 0) (usedTokens.toFloat() / maxTokens).coerceIn(0f, 1f) else 0f
     val animatedContext by animateFloatAsState(
@@ -137,6 +150,11 @@ internal fun ModeAndModelSheetContent(
         BridgeConnectionState.CONNECTING -> "Connecting…"
         BridgeConnectionState.ERROR -> "Connection error"
         BridgeConnectionState.DISCONNECTED -> "Disconnected"
+    }
+    val hasNativeThoughtOption = configOptions.any {
+        it.category == "thought_level" ||
+            it.id.contains("thought", ignoreCase = true) ||
+            it.id.contains("effort", ignoreCase = true)
     }
 
     Column(
@@ -189,37 +207,31 @@ internal fun ModeAndModelSheetContent(
             }
         }
 
-        // Section 2: Model & Session Options
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        // Section 2: Quota & Limits (always visible when signed in or quota loaded/loading)
+        if (isSignedIn || quotaSummary != null || isLoadingQuota) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "MODEL & OPTIONS",
+                    text = "QUOTA & LIMITS",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (isLoadingQuota) {
-                    ExpressiveLoadingIndicator(modifier = Modifier.size(20.dp))
-                } else {
-                    IconButton(onClick = onRefreshQuota, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh quota",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            if (configOptions.isEmpty()) {
                 QuotaSummaryCard(
                     quotaSummary = quotaSummary,
                     isLoading = isLoadingQuota,
                     onRefresh = onRefreshQuota
                 )
+            }
+        }
+
+        // Section 3: Model & Session Options
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "MODEL & OPTIONS",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (configOptions.isEmpty()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = M3ExpressiveShape.LargeIncreased,
@@ -256,11 +268,25 @@ internal fun ModeAndModelSheetContent(
                         quotaLookup = quotaLookup,
                         onSelect = { value -> onSetConfigOption(option.id, value) }
                     )
+                    val isModelOption = option.category == "model" ||
+                        option.id == "model" ||
+                        option.isLegacyModel
+                    if (isModelOption &&
+                        !hasNativeThoughtOption &&
+                        OrchestratorModels.isOrchestratorModel(option.currentValue)
+                    ) {
+                        OrchestratorThinkingBlock(
+                            modelOption = option,
+                            availableModelIds = availableModelIds,
+                            orchestratorConfig = orchestratorConfig,
+                            onUpdateOrchestratorConfig = onUpdateOrchestratorConfig
+                        )
+                    }
                 }
             }
         }
 
-        // Section 3: Context & Connection
+        // Section 4: Context & Connection
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 text = "CONTEXT & CONNECTION",
@@ -409,8 +435,23 @@ private fun QuotaSummaryCard(
             val buckets = quotaSummary?.buckets.orEmpty()
             when {
                 buckets.isNotEmpty() -> {
-                    buckets.forEach { bucket ->
-                        QuotaBucketRow(bucket = bucket)
+                    val grouped = buckets.groupBy { it.groupName?.takeIf { g -> g.isNotBlank() } }
+                    val entries = grouped.entries.toList()
+                    entries.forEachIndexed { idx, (groupName, groupBuckets) ->
+                        if (idx > 0) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        }
+                        if (!groupName.isNullOrBlank()) {
+                            Text(
+                                text = groupName,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        val orderedBuckets = groupBuckets.sortedBy { bucketSortOrder(it) }
+                        orderedBuckets.forEach { bucket ->
+                            QuotaBucketRow(bucket = bucket)
+                        }
                     }
                 }
                 !quotaSummary?.error.isNullOrBlank() -> {
@@ -432,6 +473,24 @@ private fun QuotaSummaryCard(
     }
 }
 
+private fun bucketSortOrder(bucket: QuotaBucketInfo): Int = when {
+    bucket.window.equals("5h", ignoreCase = true) ||
+        bucket.bucketId.contains("5h", ignoreCase = true) -> 0
+    bucket.window.equals("weekly", ignoreCase = true) ||
+        bucket.bucketId.contains("weekly", ignoreCase = true) -> 1
+    else -> 2
+}
+
+private fun bucketDisplayLabel(bucket: QuotaBucketInfo): Pair<String, Boolean> {
+    return when {
+        bucket.window.equals("5h", ignoreCase = true) ||
+            bucket.bucketId.contains("5h", ignoreCase = true) -> "5-Hour Limit" to false
+        bucket.window.equals("weekly", ignoreCase = true) ||
+            bucket.bucketId.contains("weekly", ignoreCase = true) -> "Weekly Limit" to false
+        else -> bucket.displayName to !bucket.window.isNullOrBlank()
+    }
+}
+
 @Composable
 private fun QuotaBucketRow(bucket: QuotaBucketInfo) {
     val fraction = bucket.remainingFraction?.toFloat()?.coerceIn(0f, 1f)
@@ -447,6 +506,7 @@ private fun QuotaBucketRow(bucket: QuotaBucketInfo) {
         else -> "—"
     }
     val barColor = quotaToneColor(fraction, bucket.disabled)
+    val (labelText, showWindowTag) = bucketDisplayLabel(bucket)
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
@@ -460,12 +520,12 @@ private fun QuotaBucketRow(bucket: QuotaBucketInfo) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = bucket.displayName,
+                    text = labelText,
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (!bucket.window.isNullOrBlank()) {
+                if (showWindowTag && !bucket.window.isNullOrBlank()) {
                     Text(
                         text = bucket.window,
                         style = MaterialTheme.typography.labelSmall,
@@ -493,6 +553,166 @@ private fun QuotaBucketRow(bucket: QuotaBucketInfo) {
                 color = barColor,
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
             )
+        }
+    }
+}
+
+@Composable
+private fun OrchestratorThinkingBlock(
+    modelOption: AcpConfigOption,
+    availableModelIds: List<String>,
+    orchestratorConfig: OrchestratorConfig,
+    onUpdateOrchestratorConfig: (plannerModelId: String, executorModelId: String) -> Unit
+) {
+    val plannerFamily = orchestratorConfig.plannerModelId
+        .takeIf { it.isNotBlank() }
+        ?.let { OrchestratorModels.splitModelAndEffort(it).first }
+        ?: OrchestratorModels.defaultPlannerFamilyFor(modelOption.currentValue)
+    val plannerEfforts = OrchestratorModels.effortsForFamily(plannerFamily, availableModelIds)
+    val rawPlannerEffort = orchestratorConfig.plannerModelId
+        .takeIf { it.isNotBlank() }
+        ?.let { OrchestratorModels.splitModelAndEffort(it).second }
+        ?: "high"
+    val plannerEffort = OrchestratorModels.clampEffort(rawPlannerEffort, plannerEfforts)
+
+    val executorChoices = OrchestratorModels.executorFamilyChoices(availableModelIds, modelOption)
+    val executorFamily = orchestratorConfig.executorModelId
+        .takeIf { it.isNotBlank() }
+        ?.let { OrchestratorModels.splitModelAndEffort(it).first }
+        ?: OrchestratorModels.defaultExecutorFamily()
+    val executorEfforts = OrchestratorModels.effortsForFamily(executorFamily, availableModelIds)
+    val rawExecutorEffort = orchestratorConfig.executorModelId
+        .takeIf { it.isNotBlank() }
+        ?.let { OrchestratorModels.splitModelAndEffort(it).second }
+        ?: "high"
+    val executorEffort = OrchestratorModels.clampEffort(rawExecutorEffort, executorEfforts)
+
+    val plannerDisplay = OrchestratorModels.displayNameForFamily(plannerFamily, modelOption)
+    val executorDisplay = OrchestratorModels.displayNameForFamily(executorFamily, modelOption)
+    val plannerEffortLabel = OrchestratorModels.displayLabelForEffort(plannerEffort)
+    val executorEffortLabel = OrchestratorModels.displayLabelForEffort(executorEffort)
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Thinking Level", style = MaterialTheme.typography.titleMedium)
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer
+            ) {
+                Text(
+                    text = "Orchestrator",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = M3ExpressiveShape.LargeIncreased,
+            color = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Planner · $plannerDisplay",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    ConnectedButtonGroup(
+                        options = plannerEfforts.map { it.name },
+                        selectedIndex = plannerEfforts
+                            .indexOfFirst { it.value.equals(plannerEffort, ignoreCase = true) }
+                            .coerceAtLeast(0),
+                        onSelect = { idx ->
+                            val nextPlanner = "$plannerFamily-${plannerEfforts[idx].value}"
+                            val curExecutor = "$executorFamily-$executorEffort"
+                            onUpdateOrchestratorConfig(nextPlanner, curExecutor)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Executor · $executorDisplay",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (executorChoices.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            executorChoices.forEach { choice ->
+                                val selected = choice.value.equals(executorFamily, ignoreCase = true)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        val nextEfforts = OrchestratorModels.effortsForFamily(
+                                            choice.value,
+                                            availableModelIds
+                                        )
+                                        val nextClamped = OrchestratorModels.clampEffort(
+                                            executorEffort,
+                                            nextEfforts
+                                        )
+                                        val curPlanner = "$plannerFamily-$plannerEffort"
+                                        onUpdateOrchestratorConfig(curPlanner, "${choice.value}-$nextClamped")
+                                    },
+                                    label = {
+                                        Text(
+                                            text = choice.name,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    ConnectedButtonGroup(
+                        options = executorEfforts.map { it.name },
+                        selectedIndex = executorEfforts
+                            .indexOfFirst { it.value.equals(executorEffort, ignoreCase = true) }
+                            .coerceAtLeast(0),
+                        onSelect = { idx ->
+                            val curPlanner = "$plannerFamily-$plannerEffort"
+                            val nextExecutor = "$executorFamily-${executorEfforts[idx].value}"
+                            onUpdateOrchestratorConfig(curPlanner, nextExecutor)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                val summaryText = if (
+                    plannerFamily.equals(executorFamily, ignoreCase = true) &&
+                    plannerEffort.equals(executorEffort, ignoreCase = true)
+                ) {
+                    "Runs single-agent directly on $plannerDisplay ($plannerEffortLabel) · Saved in settings.json"
+                } else {
+                    "Plans with $plannerDisplay ($plannerEffortLabel) · Executes with $executorDisplay ($executorEffortLabel) · Saved in settings.json"
+                }
+                Text(
+                    text = summaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -550,10 +770,17 @@ private fun DynamicConfigOptionBlock(
                         val selected = option.currentValue == choice.value
                         val quota = if (isModelOption) quotaLookup(choice.value, choice.name) else null
                         val fraction = quota?.remainingFraction?.toFloat()?.coerceIn(0f, 1f)
+                        val weeklyFraction = quota?.weeklyRemainingFraction?.toFloat()?.coerceIn(0f, 1f)
+                        val badgeFraction = fraction ?: weeklyFraction
                         val animatedQuota by animateFloatAsState(
                             targetValue = fraction ?: 0f,
                             animationSpec = M3ExpressiveMotion.adaptiveEffectsFast(),
                             label = "model_quota_${choice.value}"
+                        )
+                        val animatedWeekly by animateFloatAsState(
+                            targetValue = weeklyFraction ?: 0f,
+                            animationSpec = M3ExpressiveMotion.adaptiveEffectsFast(),
+                            label = "model_weekly_${choice.value}"
                         )
 
                         Surface(
@@ -593,36 +820,81 @@ private fun DynamicConfigOptionBlock(
                                             )
                                         }
                                     }
-                                    if (quota != null && (fraction != null || quota.disabled)) {
+                                    if (quota != null && (badgeFraction != null || quota.disabled)) {
                                         ModelQuotaBadge(
-                                            fraction = fraction,
+                                            fraction = badgeFraction,
                                             disabled = quota.disabled
                                         )
                                     }
                                 }
-                                if (quota != null && !quota.disabled && fraction != null) {
-                                    val resetHint = formatResetCountdown(quota.resetTime)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = 48.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        LinearProgressIndicator(
-                                            progress = { animatedQuota },
+                                if (quota != null && !quota.disabled && (fraction != null || weeklyFraction != null)) {
+                                    if (fraction != null) {
+                                        val resetHint = formatResetCountdown(quota.resetTime)
+                                        val fiveHLabel = buildString {
+                                            if (weeklyFraction != null) append("5h")
+                                            if (resetHint != null && fraction < 0.995f) {
+                                                if (isNotEmpty()) append(" · ")
+                                                append(resetHint)
+                                            }
+                                        }
+                                        Row(
                                             modifier = Modifier
-                                                .weight(1f)
-                                                .height(3.dp)
-                                                .clip(CircleShape),
-                                            color = quotaToneColor(fraction, false),
-                                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                                        )
-                                        if (resetHint != null && fraction < 0.995f) {
+                                                .fillMaxWidth()
+                                                .padding(start = 48.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            LinearProgressIndicator(
+                                                progress = { animatedQuota },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(3.dp)
+                                                    .clip(CircleShape),
+                                                color = quotaToneColor(fraction, false),
+                                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                                            )
+                                            if (fiveHLabel.isNotEmpty()) {
+                                                Text(
+                                                    text = fiveHLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (weeklyFraction != null) {
+                                        val weeklyResetHint = formatResetCountdown(quota.weeklyResetTime)
+                                        val weeklyLabel = buildString {
+                                            append("Weekly ${(weeklyFraction * 100).roundToInt()}%")
+                                            if (weeklyResetHint != null && weeklyFraction < 0.995f) {
+                                                append(" · ")
+                                                append(weeklyResetHint)
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 48.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            LinearProgressIndicator(
+                                                progress = { animatedWeekly },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(3.dp)
+                                                    .clip(CircleShape),
+                                                color = quotaToneColor(weeklyFraction, false),
+                                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                                            )
                                             Text(
-                                                text = resetHint,
+                                                text = weeklyLabel,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = quotaToneColor(weeklyFraction, false),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
@@ -685,6 +957,7 @@ private fun quotaToneColor(fraction: Float?, disabled: Boolean): Color {
 private fun formatResetCountdown(resetTimeIso: String?): String? {
     if (resetTimeIso.isNullOrBlank()) return null
     val resetInstant = runCatching { Instant.parse(resetTimeIso) }.getOrNull() ?: return null
+    if (resetInstant.epochSecond <= 0L) return null
     val remaining = Duration.between(Instant.now(), resetInstant)
     val mins = remaining.toMinutes()
     if (mins < 0) return null

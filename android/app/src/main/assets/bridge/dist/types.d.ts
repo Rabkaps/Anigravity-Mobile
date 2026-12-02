@@ -49,6 +49,8 @@ export interface ModelQuotaEntry {
     displayName?: string;
     remainingFraction?: number;
     resetTime?: string;
+    weeklyRemainingFraction?: number;
+    weeklyResetTime?: string;
     quotaBucketName?: string;
     disabled?: boolean;
 }
@@ -57,6 +59,8 @@ export interface QuotaBucketEntry {
     displayName: string;
     description?: string;
     window?: string;
+    groupName?: string;
+    groupDescription?: string;
     remainingFraction?: number;
     remainingAmount?: number;
     resetTime?: string;
@@ -66,6 +70,7 @@ export interface QuotaSummaryResponse {
     ok: boolean;
     email?: string;
     authMethod?: string;
+    description?: string;
     buckets: QuotaBucketEntry[];
     models: Record<string, ModelQuotaEntry>;
     error?: string;

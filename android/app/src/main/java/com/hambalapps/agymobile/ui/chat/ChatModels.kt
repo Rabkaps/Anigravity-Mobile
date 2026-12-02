@@ -1,5 +1,6 @@
 package com.hambalapps.agymobile.ui.chat
 
+import com.hambalapps.agymobile.data.acp.AcpConfigChoice
 import com.hambalapps.agymobile.data.acp.AcpConfigOption
 import com.hambalapps.agymobile.data.acp.AcpElicitationRequest
 import com.hambalapps.agymobile.data.acp.AcpInitializeResult
@@ -8,6 +9,7 @@ import com.hambalapps.agymobile.data.acp.AcpSubagentInfo
 import com.hambalapps.agymobile.data.acp.DiffFileEntry
 import com.hambalapps.agymobile.data.acp.HealthResponse
 import com.hambalapps.agymobile.data.acp.ModelQuotaInfo
+import com.hambalapps.agymobile.data.acp.QuotaBucketInfo
 import com.hambalapps.agymobile.data.acp.QuotaSummaryResponse
 import com.hambalapps.agymobile.data.acp.SessionSummary
 import com.hambalapps.agymobile.data.engine.GoogleLoginState
@@ -17,6 +19,10 @@ import com.hambalapps.agymobile.data.engine.SkillItemInfo
 import com.hambalapps.agymobile.data.local.AppPreferences
 import com.hambalapps.agymobile.data.local.ConnectionProfile
 import com.hambalapps.agymobile.ui.components.BridgeConnectionState
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.util.UUID
 
 enum class MessageRole {
@@ -90,6 +96,130 @@ data class BtwSideNoteUi(
     val error: String? = null
 )
 
+data class OrchestratorConfig(
+    val plannerModelId: String = "",
+    val executorModelId: String = ""
+)
+
+/**
+ * Helpers for Antigravity Orchestrator planner/executor selection and per-role thinking efforts
+ * (persisted under `"orchestrator": { "planner": ..., "executor": ... }` in CLI `settings.json`).
+ */
+object OrchestratorModels {
+    val EFFORT_LEVELS: List<Pair<String, String>> = listOf(
+        "low" to "Low",
+        "medium" to "Medium",
+        "high" to "High",
+        "xhigh" to "Extra",
+        "max" to "Max"
+    )
+
+    private val EFFORT_SUFFIX_REGEX = Regex("-(low|medium|high|xhigh|max)$", RegexOption.IGNORE_CASE)
+    private val settingsJsonParser = Json { ignoreUnknownKeys = true }
+
+    fun isOrchestratorModel(modelId: String): Boolean =
+        modelId.contains("orchestrator", ignoreCase = true)
+
+    fun defaultPlannerFamilyFor(orchestratorModelId: String): String = when {
+        orchestratorModelId.contains("neon", ignoreCase = true) -> "gemini-4-neon"
+        orchestratorModelId.contains("argon", ignoreCase = true) -> "gemini-4-argon"
+        else -> "gemini-4-carbon"
+    }
+
+    fun defaultExecutorFamily(): String = "gemini-4-hydrogen"
+
+    fun splitModelAndEffort(fullModelId: String): Pair<String, String> {
+        val trimmed = fullModelId.trim()
+        val match = EFFORT_SUFFIX_REGEX.find(trimmed) ?: return trimmed to "high"
+        val family = trimmed.substring(0, match.range.first)
+        val effort = match.groupValues[1].lowercase()
+        return family to effort
+    }
+
+    fun effortsForFamily(baseFamily: String, availableModelIds: List<String>): List<AcpConfigChoice> {
+        val matched = EFFORT_LEVELS.mapNotNull { (effort, label) ->
+            val targetId = "$baseFamily-$effort"
+            if (availableModelIds.any { it.equals(targetId, ignoreCase = true) }) {
+                AcpConfigChoice(value = effort, name = label)
+            } else {
+                null
+            }
+        }
+        if (matched.isNotEmpty()) return matched
+
+        val fallbackKeys = if (
+            baseFamily.contains("neon", ignoreCase = true) ||
+            baseFamily.contains("hydrogen", ignoreCase = true)
+        ) {
+            listOf("low", "medium", "high", "xhigh")
+        } else {
+            listOf("low", "medium", "high")
+        }
+        return EFFORT_LEVELS
+            .filter { (key, _) -> key in fallbackKeys }
+            .map { (key, label) -> AcpConfigChoice(value = key, name = label) }
+    }
+
+    fun clampEffort(effort: String, choices: List<AcpConfigChoice>): String {
+        val normalized = effort.trim().lowercase()
+        choices.firstOrNull { it.value.equals(normalized, ignoreCase = true) }?.let { return it.value }
+        choices.firstOrNull { it.value.equals("high", ignoreCase = true) }?.let { return it.value }
+        return choices.lastOrNull()?.value ?: "high"
+    }
+
+    fun executorFamilyChoices(
+        availableModelIds: List<String>,
+        modelOption: AcpConfigOption?
+    ): List<AcpConfigChoice> {
+        val nonOrchestratorOptions = modelOption?.options
+            ?.filter { !isOrchestratorModel(it.value) }
+            .orEmpty()
+        if (nonOrchestratorOptions.isNotEmpty()) return nonOrchestratorOptions
+
+        val derived = availableModelIds
+            .filter { it.isNotBlank() && !isOrchestratorModel(it) }
+            .map { splitModelAndEffort(it).first }
+            .distinct()
+            .map { family -> AcpConfigChoice(value = family, name = displayNameForFamily(family, modelOption)) }
+        if (derived.isNotEmpty()) return derived
+
+        return listOf(
+            AcpConfigChoice("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+            AcpConfigChoice("gemini-4-neon", "Gemini 4 Neon"),
+            AcpConfigChoice("gemini-4-carbon", "Gemini 4 Carbon"),
+            AcpConfigChoice("claude-sonnet-5-5", "Claude Sonnet 5.5")
+        )
+    }
+
+    fun displayNameForFamily(family: String, modelOption: AcpConfigOption?): String {
+        modelOption?.options
+            ?.firstOrNull { it.value.equals(family, ignoreCase = true) }
+            ?.name
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+
+        val clean = splitModelAndEffort(family).first
+        if (clean.isBlank()) return "Model"
+        return clean.split("-").joinToString(" ") { part ->
+            part.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        }
+    }
+
+    fun displayLabelForEffort(effort: String): String =
+        EFFORT_LEVELS.firstOrNull { it.first.equals(effort, ignoreCase = true) }?.second
+            ?: effort.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+
+    fun parseOrchestratorConfig(settingsJson: String): OrchestratorConfig {
+        if (settingsJson.isBlank()) return OrchestratorConfig()
+        val root = runCatching { settingsJsonParser.parseToJsonElement(settingsJson) }
+            .getOrNull() as? JsonObject ?: return OrchestratorConfig()
+        val orch = root["orchestrator"] as? JsonObject ?: return OrchestratorConfig()
+        val planner = (orch["planner"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val executor = (orch["executor"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        return OrchestratorConfig(plannerModelId = planner, executorModelId = executor)
+    }
+}
+
 data class ChatUiState(
     val preferences: AppPreferences? = null,
     val connectionState: BridgeConnectionState = BridgeConnectionState.DISCONNECTED,
@@ -146,7 +276,9 @@ data class ChatUiState(
     val globalRulesText: String = "",
     val workspaceRulesText: String = "",
     val discoveredSkills: List<SkillItemInfo> = emptyList(),
-    val btwSideNote: BtwSideNoteUi? = null
+    val btwSideNote: BtwSideNoteUi? = null,
+    val availableModelIds: List<String> = emptyList(),
+    val orchestratorConfig: OrchestratorConfig = OrchestratorConfig()
 ) {
     val activeProfile: ConnectionProfile?
         get() = preferences?.activeProfile
@@ -164,6 +296,41 @@ data class ChatUiState(
                 it.id.contains("effort", ignoreCase = true)
         }
 
+    val isOrchestratorSelected: Boolean
+        get() = modelOption?.currentValue?.let(OrchestratorModels::isOrchestratorModel) == true
+
+    val activeOrchestratorPlannerFamily: String
+        get() = orchestratorConfig.plannerModelId
+            .takeIf { it.isNotBlank() }
+            ?.let { OrchestratorModels.splitModelAndEffort(it).first }
+            ?: OrchestratorModels.defaultPlannerFamilyFor(modelOption?.currentValue.orEmpty())
+
+    val activeOrchestratorPlannerEffort: String
+        get() {
+            val raw = orchestratorConfig.plannerModelId
+                .takeIf { it.isNotBlank() }
+                ?.let { OrchestratorModels.splitModelAndEffort(it).second }
+                ?: "high"
+            val choices = OrchestratorModels.effortsForFamily(activeOrchestratorPlannerFamily, availableModelIds)
+            return OrchestratorModels.clampEffort(raw, choices)
+        }
+
+    val activeOrchestratorExecutorFamily: String
+        get() = orchestratorConfig.executorModelId
+            .takeIf { it.isNotBlank() }
+            ?.let { OrchestratorModels.splitModelAndEffort(it).first }
+            ?: OrchestratorModels.defaultExecutorFamily()
+
+    val activeOrchestratorExecutorEffort: String
+        get() {
+            val raw = orchestratorConfig.executorModelId
+                .takeIf { it.isNotBlank() }
+                ?.let { OrchestratorModels.splitModelAndEffort(it).second }
+                ?: "high"
+            val choices = OrchestratorModels.effortsForFamily(activeOrchestratorExecutorFamily, availableModelIds)
+            return OrchestratorModels.clampEffort(raw, choices)
+        }
+
     val activeModeLabel: String
         get() = modeOption?.currentDisplayLabel() ?: "default"
 
@@ -171,7 +338,12 @@ data class ChatUiState(
         get() = modelOption?.currentDisplayLabel() ?: "connect to load"
 
     val activeEffortLabel: String
-        get() = thoughtOption?.currentDisplayLabel() ?: ""
+        get() = thoughtOption?.currentDisplayLabel()
+            ?: if (isOrchestratorSelected) {
+                OrchestratorModels.displayLabelForEffort(activeOrchestratorPlannerEffort)
+            } else {
+                ""
+            }
 
     val contextUsageRatio: Float
         get() = if (maxTokens <= 0) 0f else (usedTokens.toFloat() / maxTokens.toFloat()).coerceIn(0f, 1f)
@@ -202,59 +374,125 @@ data class ChatUiState(
         if (models.isEmpty() && summary.buckets.isEmpty()) return null
 
         val lower = choiceValue.lowercase()
+        val lowerName = choiceName.lowercase()
         val stripped = lower.replace(EFFORT_SUFFIX_REGEX, "")
+        val isGeminiChoice = lower.startsWith("gemini") || lower.contains("orchestrator")
+        val isThreePChoice = lower.startsWith("claude") ||
+            lower.startsWith("gpt") ||
+            lower.startsWith("o1") ||
+            lower.startsWith("o3")
+
         val direct = models[choiceValue]
             ?: models[lower]
             ?: models[stripped]
+            ?: (lowerName.takeIf { it.isNotBlank() }?.let { models[it] })
             ?: models.values.firstOrNull { entry ->
                 val dn = entry.displayName?.lowercase().orEmpty()
-                val cn = choiceName.lowercase()
-                (dn.isNotBlank() && cn.isNotBlank() && (dn == cn || dn.startsWith(cn) || cn.startsWith(dn))) ||
+                (dn.isNotBlank() && lowerName.isNotBlank() &&
+                    (dn == lowerName || dn.startsWith(lowerName) || lowerName.startsWith(dn))) ||
                     entry.modelId.lowercase().startsWith(stripped)
             }
-            ?: if (lower.startsWith("gemini")) {
-                models["__gemini_pool__"] ?: models.values.firstOrNull {
-                    it.modelId.startsWith("gemini-", ignoreCase = true) && it.remainingFraction != null
+            ?: when {
+                isGeminiChoice -> models["__gemini_pool__"] ?: models.values.firstOrNull {
+                    it.modelId.startsWith("gemini-", ignoreCase = true) &&
+                        (it.remainingFraction != null || it.weeklyRemainingFraction != null)
                 }
-            } else null
+                isThreePChoice -> models["__3p_pool__"] ?: models.values.firstOrNull {
+                    (it.modelId.startsWith("claude-", ignoreCase = true) ||
+                        it.modelId.startsWith("gpt-", ignoreCase = true)) &&
+                        (it.remainingFraction != null || it.weeklyRemainingFraction != null)
+                }
+                else -> null
+            }
+
+        val candidateBuckets = findMatchingBuckets(
+            buckets = summary.buckets,
+            bucketHint = direct?.quotaBucketName,
+            choiceName = choiceName,
+            isGeminiChoice = isGeminiChoice,
+            isThreePChoice = isThreePChoice
+        )
+        val fiveHBucket = candidateBuckets.firstOrNull { isFiveHourBucket(it) }
+            ?: candidateBuckets.firstOrNull { !isWeeklyBucket(it) }
+        val weeklyBucket = candidateBuckets.firstOrNull { isWeeklyBucket(it) }
 
         if (direct != null) {
-            if (direct.remainingFraction != null || direct.quotaBucketName.isNullOrBlank()) {
-                return direct
-            }
-            val bucket = summary.buckets.firstOrNull {
-                it.displayName.equals(direct.quotaBucketName, ignoreCase = true) ||
-                    it.bucketId.equals(direct.quotaBucketName, ignoreCase = true)
-            }
-            if (bucket != null) {
-                return direct.copy(
-                    remainingFraction = bucket.remainingFraction,
-                    resetTime = direct.resetTime ?: bucket.resetTime,
-                    disabled = direct.disabled || bucket.disabled
-                )
-            }
-            return direct
+            return direct.copy(
+                remainingFraction = direct.remainingFraction ?: fiveHBucket?.remainingFraction,
+                resetTime = direct.resetTime ?: fiveHBucket?.resetTime,
+                weeklyRemainingFraction = direct.weeklyRemainingFraction ?: weeklyBucket?.remainingFraction,
+                weeklyResetTime = direct.weeklyResetTime ?: weeklyBucket?.resetTime,
+                disabled = direct.disabled ||
+                    ((fiveHBucket == null || fiveHBucket.disabled) &&
+                        (weeklyBucket == null || weeklyBucket.disabled) &&
+                        candidateBuckets.isNotEmpty())
+            )
         }
 
-        val matchingBucket = summary.buckets.firstOrNull { b ->
-            val bName = b.displayName.lowercase()
-            val cName = choiceName.lowercase()
-            bName.isNotBlank() && cName.isNotBlank() && (cName.contains(bName) || bName.contains(cName))
+        if (candidateBuckets.isEmpty()) return null
+        val primary = fiveHBucket ?: weeklyBucket ?: candidateBuckets.first()
+        return ModelQuotaInfo(
+            modelId = choiceValue,
+            displayName = primary.groupName ?: primary.displayName,
+            remainingFraction = fiveHBucket?.remainingFraction,
+            resetTime = fiveHBucket?.resetTime,
+            weeklyRemainingFraction = weeklyBucket?.remainingFraction,
+            weeklyResetTime = weeklyBucket?.resetTime,
+            quotaBucketName = primary.groupName ?: primary.displayName,
+            disabled = candidateBuckets.all { it.disabled }
+        )
+    }
+
+    private fun isWeeklyBucket(bucket: QuotaBucketInfo): Boolean =
+        bucket.window.equals("weekly", ignoreCase = true) ||
+            bucket.bucketId.contains("weekly", ignoreCase = true)
+
+    private fun isFiveHourBucket(bucket: QuotaBucketInfo): Boolean =
+        bucket.window.equals("5h", ignoreCase = true) ||
+            bucket.bucketId.contains("5h", ignoreCase = true)
+
+    private fun findMatchingBuckets(
+        buckets: List<QuotaBucketInfo>,
+        bucketHint: String?,
+        choiceName: String,
+        isGeminiChoice: Boolean,
+        isThreePChoice: Boolean
+    ): List<QuotaBucketInfo> {
+        if (!bucketHint.isNullOrBlank()) {
+            val byHint = buckets.filter {
+                it.groupName.equals(bucketHint, ignoreCase = true) ||
+                    it.displayName.equals(bucketHint, ignoreCase = true) ||
+                    it.bucketId.equals(bucketHint, ignoreCase = true)
+            }
+            if (byHint.isNotEmpty()) return byHint
         }
-        return matchingBucket?.let {
-            ModelQuotaInfo(
-                modelId = choiceValue,
-                displayName = it.displayName,
-                remainingFraction = it.remainingFraction,
-                resetTime = it.resetTime,
-                quotaBucketName = it.displayName,
-                disabled = it.disabled
-            )
+        val cName = choiceName.trim().lowercase()
+        if (cName.isNotBlank()) {
+            val byName = buckets.filter { b ->
+                val bName = b.displayName.lowercase()
+                val gName = b.groupName?.lowercase().orEmpty()
+                val gDesc = b.groupDescription?.lowercase().orEmpty()
+                (bName.isNotBlank() && (cName.contains(bName) || bName.contains(cName))) ||
+                    (gName.isNotBlank() && (cName.contains(gName) || gName.contains(cName))) ||
+                    (gDesc.isNotBlank() && gDesc.contains(cName))
+            }
+            if (byName.isNotEmpty()) return byName
+        }
+        return when {
+            isGeminiChoice -> buckets.filter {
+                it.bucketId.startsWith("gemini", ignoreCase = true) ||
+                    it.groupName.orEmpty().contains("gemini", ignoreCase = true)
+            }
+            isThreePChoice -> buckets.filter {
+                val hint = "${it.bucketId} ${it.groupName.orEmpty()}".lowercase()
+                hint.contains("3p") || hint.contains("claude") || hint.contains("gpt")
+            }
+            else -> emptyList()
         }
     }
 
     companion object {
         private val TERMINAL_TASK_STATUSES = setOf("completed", "failed", "error", "cancelled", "done")
-        private val EFFORT_SUFFIX_REGEX = Regex("-(minimal|low|medium|high|xhigh|none|tiered|sonar)$")
+        private val EFFORT_SUFFIX_REGEX = Regex("-(minimal|low|medium|high|xhigh|max|none|tiered|sonar)$")
     }
 }
