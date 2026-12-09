@@ -234,9 +234,11 @@ class LocalAcpClient(
     suspend fun sendRequest(
         method: String,
         params: JsonObject,
-        timeoutMs: Long = 120_000L
+        timeoutMs: Long = 120_000L,
+        skipAndroidMcp: Boolean = false
     ): JsonElement = withContext(Dispatchers.IO) {
-        val finalParams = maybeInjectSystemPrompt(method, maybeInjectAndroidMcp(method, params))
+        val withMcp = if (skipAndroidMcp) params else maybeInjectAndroidMcp(method, params)
+        val finalParams = maybeInjectSystemPrompt(method, withMcp, skipDevicePrompt = skipAndroidMcp)
         val idNum = nextId.getAndIncrement()
         val idKey = idNum.toString()
         val deferred = CompletableDeferred<JsonElement>()
@@ -343,20 +345,34 @@ class LocalAcpClient(
         }
     }
 
-    private suspend fun maybeInjectSystemPrompt(method: String, params: JsonObject): JsonObject {
-        if (method !in setOf("session/new", "session/load", "session/resume")) return params
+    private suspend fun maybeInjectSystemPrompt(
+        method: String,
+        params: JsonObject,
+        skipDevicePrompt: Boolean = false
+    ): JsonObject {
+        if (skipDevicePrompt || method !in setOf("session/new", "session/load", "session/resume")) return params
         val existingMeta = runCatching { params["_meta"]?.jsonObject }.getOrNull()
         val existingAgy = runCatching { existingMeta?.get("antigravity")?.jsonObject }.getOrNull()
-        if (existingAgy?.containsKey("systemPrompt") == true) return params
+        val existingSystemPrompt = runCatching { existingAgy?.get("systemPrompt")?.jsonObject }.getOrNull()
+        val existingAppend = runCatching { existingSystemPrompt?.get("append")?.jsonPrimitive?.contentOrNull }.getOrNull()
+        if (existingAgy?.containsKey("systemPrompt") == true && existingAppend == null) {
+            return params
+        }
 
         val privilegeLevel = engineManager.detectPrivilegeLevel()
         engineManager.ensureMobileEnvRules(privilegeLevel)
         val contextPrompt = engineManager.buildDeviceContextPrompt(privilegeLevel)
+        val combinedAppend = if (!existingAppend.isNullOrBlank()) {
+            "$contextPrompt\n\n$existingAppend"
+        } else {
+            contextPrompt
+        }
 
         val mergedAgy = buildJsonObject {
-            existingAgy?.forEach { (k, v) -> put(k, v) }
+            existingAgy?.forEach { (k, v) -> if (k != "systemPrompt") put(k, v) }
             put("systemPrompt", buildJsonObject {
-                put("append", contextPrompt)
+                existingSystemPrompt?.forEach { (k, v) -> if (k != "append") put(k, v) }
+                put("append", combinedAppend)
             })
         }
         val mergedMeta = buildJsonObject {

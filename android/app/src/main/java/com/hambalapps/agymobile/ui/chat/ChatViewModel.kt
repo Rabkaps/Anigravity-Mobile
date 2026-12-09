@@ -149,9 +149,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun acpRequest(
         method: String,
         params: JsonObject,
-        timeoutMs: Long = 120_000L
+        timeoutMs: Long = 120_000L,
+        skipAndroidMcp: Boolean = false
     ): JsonElement = if (isStandaloneActive()) {
-        localAcpClient.sendRequest(method, params, timeoutMs)
+        localAcpClient.sendRequest(method, params, timeoutMs, skipAndroidMcp)
     } else {
         acpClient.sendRequest(method, params, timeoutMs)
     }
@@ -252,7 +253,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             is AcpClientEvent.PermissionRequested -> {
                 val reqSid = event.request.sessionId
                 if (btwSessionId != null && reqSid == btwSessionId) {
-                    acpPermissionReply(event.request.rpcId, null)
+                    val rejectId = event.request.options.firstOrNull {
+                        it.kind.startsWith("reject")
+                    }?.optionId
+                    acpPermissionReply(event.request.rpcId, rejectId)
                     return
                 }
                 val curSid = _uiState.value.sessionId
@@ -277,6 +281,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             is AcpClientEvent.ElicitationRequested -> {
                 val reqSid = event.request.sessionId
+                if (btwSessionId != null && reqSid == btwSessionId) {
+                    acpElicitationReply(event.request.rpcId, "decline", emptyMap())
+                    return
+                }
                 val curSid = _uiState.value.sessionId
                 if (reqSid.isNotEmpty() && curSid != null && reqSid != curSid) return
                 _uiState.update {
@@ -411,14 +419,30 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun createNewSession(cwdOverride: String? = null) {
+    private suspend fun createNewSession(
+        cwdOverride: String? = null,
+        priorContext: String? = null
+    ) {
         val cwd = cwdOverride ?: _uiState.value.workspaceCwd
+        val params = buildJsonObject {
+            put("cwd", cwd)
+            put("mcpServers", JsonArray(emptyList()))
+            if (!priorContext.isNullOrBlank()) {
+                put("_meta", buildJsonObject {
+                    put("antigravity", buildJsonObject {
+                        put("systemPrompt", buildJsonObject {
+                            put(
+                                "append",
+                                "The user rewound the conversation to this point. Prior conversation context:\n$priorContext"
+                            )
+                        })
+                    })
+                })
+            }
+        }
         val result = acpRequest(
             method = "session/new",
-            params = buildJsonObject {
-                put("cwd", cwd)
-                put("mcpServers", JsonArray(emptyList()))
-            }
+            params = params
         )
         val parsed = AcpParser.parseSessionSetupResult(result)
         if (parsed.sessionId.isNotBlank()) {
@@ -662,6 +686,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onSlashCommandPicked(spec: SlashCommandSpec) {
+        if (spec.command.equals("/btw", ignoreCase = true)) {
+            _uiState.update { it.copy(composerText = "/btw ") }
+            return
+        }
         when (spec.target) {
             SlashCommandTarget.LOCAL_SHEET -> {
                 _uiState.update { it.copy(composerText = "") }
@@ -758,7 +786,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        val cwd = _uiState.value.workspaceCwd
+        val cwd = _uiState.value.workspaceCwd.ifBlank { engineHomePath }
         val contextSnippet = _uiState.value.messages
             .takeLast(6)
             .joinToString("\n") { m ->
@@ -771,7 +799,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 appendLine(contextSnippet)
                 appendLine()
             }
-            append("Side question (answer concisely from the context above without editing files or altering the ongoing task): ")
+            append("Side question: ")
             append(question)
         }
         btwJob = viewModelScope.launch {
@@ -782,11 +810,56 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     params = buildJsonObject {
                         put("cwd", cwd)
                         put("mcpServers", JsonArray(emptyList()))
-                    }
+                        put("_meta", buildJsonObject {
+                            put("antigravity", buildJsonObject {
+                                put("systemPrompt", buildJsonObject {
+                                    put(
+                                        "append",
+                                        "You are answering a quick, read-only /btw side question shown in a compact side-note card. Do NOT call tools, run commands, or modify files. Answer directly and concisely using clean Markdown formatting (headings, bullet lists, inline code, or code fences where helpful)."
+                                    )
+                                })
+                            })
+                        })
+                    },
+                    skipAndroidMcp = true
                 )
-                ephemeralId = AcpParser.parseSessionSetupResult(res).sessionId.takeIf { it.isNotBlank() }
+                val setup = AcpParser.parseSessionSetupResult(res)
+                ephemeralId = setup.sessionId.takeIf { it.isNotBlank() }
                     ?: error("Could not start side-question session.")
                 btwSessionId = ephemeralId
+
+                val activeModel = _uiState.value.modelOption?.currentValue.orEmpty()
+                if (activeModel.isNotBlank()) {
+                    val btwModelOpt = setup.configOptions.firstOrNull {
+                        it.isLegacyModel || it.category == "model" || it.id == "model"
+                    }
+                    if (btwModelOpt != null &&
+                        btwModelOpt.currentValue != activeModel &&
+                        btwModelOpt.options.any { it.value == activeModel }
+                    ) {
+                        runCatching {
+                            if (btwModelOpt.isLegacyModel) {
+                                acpRequest(
+                                    method = "session/set_model",
+                                    params = buildJsonObject {
+                                        put("sessionId", ephemeralId)
+                                        put("modelId", activeModel)
+                                    }
+                                )
+                            } else {
+                                acpRequest(
+                                    method = "session/set_config_option",
+                                    params = buildJsonObject {
+                                        put("sessionId", ephemeralId)
+                                        put("configId", btwModelOpt.id)
+                                        put("value", activeModel)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 acpRequest(
                     method = "session/prompt",
                     params = buildJsonObject {
@@ -803,9 +876,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     timeoutMs = 120_000L
                 )
+                delay(150L)
                 if (btwSessionId == ephemeralId) {
                     _uiState.update { state ->
-                        state.copy(btwSideNote = state.btwSideNote?.copy(isLoading = false))
+                        val note = state.btwSideNote ?: return@update state
+                        val emptyErr = if (note.answer.isBlank() && note.error.isNullOrBlank()) {
+                            "No response received for this side question."
+                        } else {
+                            note.error
+                        }
+                        state.copy(
+                            btwSideNote = note.copy(
+                                isLoading = false,
+                                error = emptyErr
+                            )
+                        )
                     }
                 }
             } catch (e: CancellationException) {
@@ -820,10 +905,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         )
                     }
-                }
-            } finally {
-                if (ephemeralId != null && btwSessionId == ephemeralId) {
-                    btwSessionId = null
                 }
             }
         }
@@ -1078,6 +1159,64 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             runCatching { createNewSession() }
+        }
+    }
+
+    fun undoFromMessage(messageId: String) {
+        val currentMsgs = _uiState.value.messages
+        val idx = currentMsgs.indexOfFirst { it.id == messageId }
+        if (idx < 0) return
+
+        val target = currentMsgs[idx]
+        val cutIndex: Int
+        val restoredPrompt: String
+        when (target.role) {
+            MessageRole.USER -> {
+                cutIndex = idx
+                restoredPrompt = target.text
+            }
+            MessageRole.AGENT -> {
+                if (idx > 0 && currentMsgs[idx - 1].role == MessageRole.USER) {
+                    cutIndex = idx - 1
+                    restoredPrompt = currentMsgs[idx - 1].text
+                } else {
+                    cutIndex = idx
+                    restoredPrompt = ""
+                }
+            }
+            MessageRole.SYSTEM -> return
+        }
+
+        if (_uiState.value.isStreaming || activePromptJob?.isActive == true) {
+            cancelActiveTurnInternal()
+        }
+
+        val remaining = currentMsgs.take(cutIndex)
+        activeAgentMessageId = null
+        activeUserMessageId = null
+        _uiState.update { state ->
+            state.copy(
+                messages = remaining,
+                composerText = if (restoredPrompt.isNotBlank()) restoredPrompt else state.composerText,
+                isStreaming = false,
+                activeSubagents = emptyList(),
+                statusBanner = null
+            )
+        }
+
+        if (_uiState.value.connectionState == BridgeConnectionState.CONNECTED) {
+            val priorTranscript = remaining
+                .filter { it.role != MessageRole.SYSTEM && it.text.isNotBlank() }
+                .takeLast(12)
+                .joinToString("\n\n") { m ->
+                    val role = if (m.role == MessageRole.USER) "User" else "Assistant"
+                    "$role: ${m.text.take(600)}"
+                }
+            viewModelScope.launch {
+                runCatching {
+                    createNewSession(priorContext = priorTranscript.takeIf { it.isNotBlank() })
+                }
+            }
         }
     }
 

@@ -49,13 +49,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -82,6 +85,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -114,8 +118,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -140,6 +146,7 @@ import com.hambalapps.agymobile.ui.theme.M3ExpressiveMotion
 import com.hambalapps.agymobile.ui.theme.M3ExpressiveShape
 import com.hambalapps.agymobile.ui.theme.MonoCodeStyle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -394,6 +401,7 @@ fun ChatScreen(
                                         MessageBubbleItem(
                                             message = msg,
                                             onOpenDiff = { viewModel.openSheet(ActiveSheet.DIFF) },
+                                            onUndo = { viewModel.undoFromMessage(msg.id) },
                                             modifier = Modifier.animateItem(
                                                 placementSpec = M3ExpressiveMotion.adaptiveSpatialDefault()
                                             )
@@ -816,6 +824,16 @@ private fun BtwSideNoteCard(
     note: BtwSideNoteUi,
     onDismiss: () -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -857,6 +875,22 @@ private fun BtwSideNoteCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                if (note.answer.isNotBlank()) {
+                    IconButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(note.answer))
+                            copied = true
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy side note",
+                            modifier = Modifier.size(16.dp),
+                            tint = if (copied) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier.size(28.dp)
@@ -882,11 +916,13 @@ private fun BtwSideNoteCard(
                 }
             }
             if (note.answer.isNotBlank()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 220.dp)
+                        .heightIn(max = 280.dp)
                         .verticalScroll(rememberScrollState())
+                        .padding(top = 4.dp)
                 ) {
                     MarkdownText(markdown = note.answer)
                 }
@@ -1098,13 +1134,15 @@ private fun QuickActionCard(
 internal fun MessageBubbleItem(
     message: ChatMessageUi,
     onOpenDiff: () -> Unit,
+    onUndo: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     when (message.role) {
         MessageRole.USER -> {
-            Row(
+            Column(
                 modifier = modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(
@@ -1152,14 +1190,20 @@ internal fun MessageBubbleItem(
                                 }
                             }
                         }
-                        Text(
-                            text = message.text,
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                textDirection = detectTextDirection(message.text)
+                        SelectionContainer {
+                            Text(
+                                text = message.text,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    textDirection = detectTextDirection(message.text)
+                                )
                             )
-                        )
+                        }
                     }
                 }
+                MessageActionRow(
+                    copyText = message.text,
+                    onUndo = onUndo
+                )
             }
         }
         MessageRole.SYSTEM -> {
@@ -1194,20 +1238,22 @@ internal fun MessageBubbleItem(
                         shape = M3ExpressiveShape.Large,
                         color = MaterialTheme.colorScheme.surfaceContainerLow
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text("Agent Plan", style = MaterialTheme.typography.labelLarge)
-                            message.planSteps.forEach { step ->
-                                Text(
-                                    text = "• $step",
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        textDirection = detectTextDirection(step)
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                        SelectionContainer {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("Agent Plan", style = MaterialTheme.typography.labelLarge)
+                                message.planSteps.forEach { step ->
+                                    Text(
+                                        text = "• $step",
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            textDirection = detectTextDirection(step)
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
                         }
                     }
@@ -1239,8 +1285,72 @@ internal fun MessageBubbleItem(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                } else {
+                    val copyPayload = remember(message.text, message.thinking, message.toolCalls) {
+                        message.text.ifBlank {
+                            message.thinking.ifBlank {
+                                message.toolCalls.joinToString("\n\n") { it.textOutput }.trim()
+                            }
+                        }
+                    }
+                    MessageActionRow(
+                        copyText = copyPayload,
+                        onUndo = onUndo,
+                        modifier = Modifier.padding(start = 2.dp)
+                    )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MessageActionRow(
+    copyText: String,
+    onUndo: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (copyText.isNotBlank()) {
+            IconButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(copyText))
+                    copied = true
+                },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                    contentDescription = "Copy message",
+                    modifier = Modifier.size(16.dp),
+                    tint = if (copied) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        IconButton(
+            onClick = onUndo,
+            modifier = Modifier.size(32.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.Undo,
+                contentDescription = "Undo to here",
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -1250,12 +1360,14 @@ private fun ThinkingPill(thinkingText: String) {
     var expanded by remember { mutableStateOf(false) }
 
     Surface(
-        onClick = { expanded = !expanded },
         shape = M3ExpressiveShape.LargeIncreased,
         color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -1283,16 +1395,18 @@ private fun ThinkingPill(thinkingText: String) {
                 enter = fadeIn() + expandVertically(M3ExpressiveMotion.adaptiveSpatialFast()),
                 exit = fadeOut() + shrinkVertically(M3ExpressiveMotion.adaptiveSpatialFast())
             ) {
-                Text(
-                    text = thinkingText,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        textDirection = detectTextDirection(thinkingText)
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp)
-                )
+                SelectionContainer {
+                    Text(
+                        text = thinkingText,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            textDirection = detectTextDirection(thinkingText)
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                    )
+                }
             }
         }
     }
@@ -1305,7 +1419,6 @@ private fun ToolCallCard(tool: ToolCallUi, onOpenDiff: () -> Unit) {
     val iconTint = if (isDone) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
 
     Surface(
-        onClick = { expanded = !expanded },
         shape = M3ExpressiveShape.LargeIncreased,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
@@ -1320,6 +1433,9 @@ private fun ToolCallCard(tool: ToolCallUi, onOpenDiff: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1427,13 +1543,15 @@ private fun ToolCallCard(tool: ToolCallUi, onOpenDiff: () -> Unit) {
                     val linkedOutput = remember(tool.textOutput, linkColor) {
                         linkifyPlainText(tool.textOutput.take(2000), linkColor)
                     }
-                    Text(
-                        text = linkedOutput,
-                        style = MonoCodeStyle,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp)
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = linkedOutput,
+                            style = MonoCodeStyle,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp)
+                        )
+                    }
                 }
             }
         }
