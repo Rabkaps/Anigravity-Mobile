@@ -55,7 +55,7 @@ class AcpWebSocketClient(
     private val _connectionState = MutableStateFlow(BridgeConnectionState.DISCONNECTED)
     val connectionState: StateFlow<BridgeConnectionState> = _connectionState.asStateFlow()
 
-    private val _events = MutableSharedFlow<AcpClientEvent>(extraBufferCapacity = 128)
+    private val _events = MutableSharedFlow<AcpClientEvent>(extraBufferCapacity = 512)
     val events: SharedFlow<AcpClientEvent> = _events.asSharedFlow()
 
     @Volatile
@@ -180,30 +180,37 @@ class AcpWebSocketClient(
         }
 
         // 2. Server -> Client request requiring a response
-        if (envelope.id != null && envelope.method == "session/request_permission" && envelope.params != null) {
-            val parsed = AcpParser.parsePermissionRequest(envelope.id, envelope.params)
-            scope.launch { _events.emit(AcpClientEvent.PermissionRequested(parsed)) }
+        val paramsObj = envelope.params as? JsonObject
+        if (envelope.id != null && envelope.method == "session/request_permission" && paramsObj != null) {
+            val parsed = AcpParser.parsePermissionRequest(envelope.id, paramsObj)
+            emitOrderedEvent(AcpClientEvent.PermissionRequested(parsed))
             return
         }
-        if (envelope.id != null && envelope.method == "elicitation/create" && envelope.params != null) {
-            val parsed = AcpParser.parseElicitationRequest(envelope.id, envelope.params)
-            scope.launch { _events.emit(AcpClientEvent.ElicitationRequested(parsed)) }
+        if (envelope.id != null && envelope.method == "elicitation/create" && paramsObj != null) {
+            val parsed = AcpParser.parseElicitationRequest(envelope.id, paramsObj)
+            emitOrderedEvent(AcpClientEvent.ElicitationRequested(parsed))
             return
         }
 
         // 3. Notifications
         when (envelope.method) {
             "session/update" -> {
-                val params = envelope.params ?: return
+                val params = paramsObj ?: return
                 AcpParser.parseSessionUpdate(params)?.let { ev ->
-                    scope.launch { _events.emit(AcpClientEvent.SessionUpdate(ev)) }
+                    emitOrderedEvent(AcpClientEvent.SessionUpdate(ev))
                 }
             }
             "bridge/error", "bridge/agy_exited" -> {
-                val msg = (envelope.params?.get("message") as? JsonPrimitive)?.contentOrNull
-                    ?: "agy process exited (${envelope.params?.get("code") ?: "?"})"
-                scope.launch { _events.emit(AcpClientEvent.BridgeNotice(msg)) }
+                val msg = (paramsObj?.get("message") as? JsonPrimitive)?.contentOrNull
+                    ?: "agy process exited (${paramsObj?.get("code") ?: "?"})"
+                emitOrderedEvent(AcpClientEvent.BridgeNotice(msg))
             }
+        }
+    }
+
+    private fun emitOrderedEvent(event: AcpClientEvent) {
+        if (!_events.tryEmit(event)) {
+            scope.launch { _events.emit(event) }
         }
     }
 

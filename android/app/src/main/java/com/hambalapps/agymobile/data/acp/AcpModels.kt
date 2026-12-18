@@ -25,7 +25,7 @@ data class JsonRpcEnvelope(
     val jsonrpc: String = "2.0",
     val id: JsonElement? = null,
     val method: String? = null,
-    val params: JsonObject? = null,
+    val params: JsonElement? = null,
     val result: JsonElement? = null,
     val error: JsonRpcErrorPayload? = null
 )

@@ -89,7 +89,7 @@ class AgentForegroundService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Antigravity")
             .setContentText(detail)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_antigravity)
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(pendingIntent)

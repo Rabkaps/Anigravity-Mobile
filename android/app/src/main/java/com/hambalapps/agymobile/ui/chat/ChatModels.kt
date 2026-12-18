@@ -368,6 +368,32 @@ data class ChatUiState(
     val activeThinkingText: String
         get() = messages.lastOrNull { it.role == MessageRole.AGENT && it.thinking.isNotBlank() }?.thinking.orEmpty()
 
+    val filteredSessionsForActiveWorkspace: List<SessionSummary>
+        get() {
+            val activeProj = preferences?.activeProject
+            val allProjects = preferences?.projects.orEmpty()
+            val projectRoots = allProjects
+                .map { normalizeWorkspacePath(it.rootDir) }
+                .filter { it.isNotBlank() }
+
+            return if (activeProj != null) {
+                val activeRoot = normalizeWorkspacePath(activeProj.rootDir)
+                if (activeRoot.isBlank()) emptyList()
+                else savedSessions.filter { session ->
+                    val scwd = normalizeWorkspacePath(session.cwd)
+                    scwd == activeRoot || scwd.startsWith("$activeRoot/")
+                }
+            } else {
+                // General (No project): show sessions not belonging to any saved project's rootDir
+                savedSessions.filter { session ->
+                    val scwd = normalizeWorkspacePath(session.cwd)
+                    scwd.isBlank() || projectRoots.none { root ->
+                        scwd == root || scwd.startsWith("$root/")
+                    }
+                }
+            }
+        }
+
     fun quotaForModelChoice(choiceValue: String, choiceName: String = ""): ModelQuotaInfo? {
         val summary = quotaSummary ?: return null
         val models = summary.models
@@ -494,5 +520,8 @@ data class ChatUiState(
     companion object {
         private val TERMINAL_TASK_STATUSES = setOf("completed", "failed", "error", "cancelled", "done")
         private val EFFORT_SUFFIX_REGEX = Regex("-(minimal|low|medium|high|xhigh|max|none|tiered|sonar)$")
+
+        private fun normalizeWorkspacePath(path: String): String =
+            path.trim().replace('\\', '/').trimEnd('/')
     }
 }

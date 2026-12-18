@@ -56,7 +56,7 @@ class LocalAcpClient(
     private val _connectionState = MutableStateFlow(BridgeConnectionState.DISCONNECTED)
     val connectionState: StateFlow<BridgeConnectionState> = _connectionState.asStateFlow()
 
-    private val _events = MutableSharedFlow<AcpClientEvent>(extraBufferCapacity = 128)
+    private val _events = MutableSharedFlow<AcpClientEvent>(extraBufferCapacity = 512)
     val events: SharedFlow<AcpClientEvent> = _events.asSharedFlow()
 
     @Volatile
@@ -213,19 +213,20 @@ class LocalAcpClient(
             return
         }
 
-        if (envelope.id != null && envelope.method == "session/request_permission" && envelope.params != null) {
-            val parsed = AcpParser.parsePermissionRequest(envelope.id, envelope.params)
+        val paramsObj = envelope.params as? JsonObject
+        if (envelope.id != null && envelope.method == "session/request_permission" && paramsObj != null) {
+            val parsed = AcpParser.parsePermissionRequest(envelope.id, paramsObj)
             _events.emit(AcpClientEvent.PermissionRequested(parsed))
             return
         }
-        if (envelope.id != null && envelope.method == "elicitation/create" && envelope.params != null) {
-            val parsed = AcpParser.parseElicitationRequest(envelope.id, envelope.params)
+        if (envelope.id != null && envelope.method == "elicitation/create" && paramsObj != null) {
+            val parsed = AcpParser.parseElicitationRequest(envelope.id, paramsObj)
             _events.emit(AcpClientEvent.ElicitationRequested(parsed))
             return
         }
 
-        if (envelope.method == "session/update" && envelope.params != null) {
-            AcpParser.parseSessionUpdate(envelope.params)?.let { ev ->
+        if (envelope.method == "session/update" && paramsObj != null) {
+            AcpParser.parseSessionUpdate(paramsObj)?.let { ev ->
                 _events.emit(AcpClientEvent.SessionUpdate(ev))
             }
         }

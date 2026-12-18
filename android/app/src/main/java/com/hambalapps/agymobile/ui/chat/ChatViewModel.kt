@@ -216,8 +216,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             acpClient.connectionState.collect { connState ->
                 if (!isStandaloneActive()) {
                     _uiState.update { it.copy(connectionState = connState) }
-                    if (connState == BridgeConnectionState.CONNECTED) {
-                        initializeAcpSession()
+                    when (connState) {
+                        BridgeConnectionState.CONNECTED -> initializeAcpSession()
+                        BridgeConnectionState.DISCONNECTED, BridgeConnectionState.ERROR -> settleIfTurnActive()
+                        BridgeConnectionState.CONNECTING -> Unit
                     }
                 }
             }
@@ -226,11 +228,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             localAcpClient.connectionState.collect { connState ->
                 if (isStandaloneActive()) {
                     _uiState.update { it.copy(connectionState = connState) }
-                    if (connState == BridgeConnectionState.CONNECTED) {
-                        initializeAcpSession()
+                    when (connState) {
+                        BridgeConnectionState.CONNECTED -> initializeAcpSession()
+                        BridgeConnectionState.DISCONNECTED, BridgeConnectionState.ERROR -> settleIfTurnActive()
+                        BridgeConnectionState.CONNECTING -> Unit
                     }
                 }
             }
+        }
+    }
+
+    private fun settleIfTurnActive() {
+        if (_uiState.value.isStreaming || _uiState.value.runningTasks.isNotEmpty() || activePromptJob?.isActive == true) {
+            acceptingStreamUpdates = false
+            turnGeneration++
+            activePromptJob?.cancel()
+            activePromptJob = null
+            settleTurnState(finalTaskStatus = "failed")
+            AgentForegroundService.stop(getApplication())
         }
     }
 
@@ -1068,6 +1083,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     timeoutMs = 300_000L
                 )
+                // Allow any trailing session/update chunks already queued in _events to drain into UI.
+                delay(80)
                 if (myGen == turnGeneration) {
                     finalizeAgentTurn()
                 }
@@ -1141,10 +1158,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startFreshChat() {
-        turnGeneration++
-        activePromptJob?.cancel()
-        activePromptJob = null
-        AgentForegroundService.stop(getApplication())
+        if (_uiState.value.isStreaming || activePromptJob?.isActive == true) {
+            cancelActiveTurnInternal()
+        } else {
+            acceptingStreamUpdates = false
+            turnGeneration++
+            activePromptJob?.cancel()
+            activePromptJob = null
+            AgentForegroundService.stop(getApplication())
+        }
         activeAgentMessageId = null
         activeUserMessageId = null
         _uiState.update {
@@ -1221,6 +1243,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun forkConversation() {
+        if (_uiState.value.isStreaming || activePromptJob?.isActive == true) {
+            cancelActiveTurnInternal()
+        }
         val transcript = _uiState.value.messages
             .takeLast(8)
             .joinToString("\n\n") { m ->
@@ -1287,7 +1312,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     activeUserMessageId = null
                     _uiState.update { state ->
                         val finalizedMessages = state.messages
-                            .map { msg -> if (msg.isStreaming) msg.copy(isStreaming = false) else msg }
+                            .map { msg ->
+                                val settledTools = msg.toolCalls.map { tool ->
+                                    if (tool.status.lowercase() !in terminalTaskStatuses) {
+                                        tool.copy(status = "completed")
+                                    } else {
+                                        tool
+                                    }
+                                }
+                                if (msg.isStreaming || settledTools != msg.toolCalls) {
+                                    msg.copy(isStreaming = false, toolCalls = settledTools)
+                                } else {
+                                    msg
+                                }
+                            }
                             .ifEmpty {
                                 listOf(
                                     ChatMessageUi(
@@ -1544,9 +1582,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun changeWorkspaceCwd(newCwd: String) {
         val trimmed = newCwd.trim()
         if (trimmed.isEmpty()) return
-        _uiState.update { it.copy(workspaceCwd = trimmed) }
         viewModelScope.launch {
-            runCatching { createNewSession(cwdOverride = trimmed) }
+            switchWorkspaceInternal(
+                targetCwd = trimmed,
+                targetExtraDirs = _uiState.value.extraDirs
+            )
         }
     }
 
@@ -1606,38 +1646,79 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectNoProject() {
+        viewModelScope.launch {
+            settingsRepo.setActiveProject("")
+            val fallbackCwd = _uiState.value.activeProfile?.defaultCwd?.takeIf { it.isNotBlank() }
+                ?: engineManager.homeDir.absolutePath
+            switchWorkspaceInternal(
+                targetCwd = fallbackCwd,
+                targetExtraDirs = emptyList()
+            )
+        }
+    }
+
     fun deleteProject(projectId: String) {
+        val wasActive = _uiState.value.preferences?.activeProjectId == projectId
         viewModelScope.launch {
             settingsRepo.deleteProject(projectId)
+            if (wasActive) {
+                val fallbackCwd = _uiState.value.activeProfile?.defaultCwd?.takeIf { it.isNotBlank() }
+                    ?: engineManager.homeDir.absolutePath
+                switchWorkspaceInternal(
+                    targetCwd = fallbackCwd,
+                    targetExtraDirs = emptyList()
+                )
+            }
         }
     }
 
     private suspend fun switchToProject(project: LocalProject) {
+        switchWorkspaceInternal(
+            targetCwd = project.rootDir,
+            targetExtraDirs = project.extraDirs
+        )
+    }
+
+    private suspend fun switchWorkspaceInternal(
+        targetCwd: String,
+        targetExtraDirs: List<String>
+    ) {
+        acceptingStreamUpdates = false
+        turnGeneration++
+        sessionLoadJob?.cancel()
+        activePromptJob?.cancel()
+        activePromptJob = null
+        val prevSessionId = _uiState.value.sessionId
+        if (prevSessionId != null && _uiState.value.isStreaming) {
+            acpNotify(
+                method = "session/cancel",
+                params = buildJsonObject { put("sessionId", prevSessionId) }
+            )
+        }
+        AgentForegroundService.stop(getApplication())
         activeAgentMessageId = null
         activeUserMessageId = null
         _uiState.update {
             it.copy(
-                workspaceCwd = project.rootDir,
-                extraDirs = project.extraDirs,
-                messages = listOf(
-                    ChatMessageUi(
-                        role = MessageRole.SYSTEM,
-                        text = "Switched to project \"${project.name}\" (${project.rootDir})"
-                    )
-                ),
+                workspaceCwd = targetCwd,
+                extraDirs = targetExtraDirs,
+                sessionId = null,
+                messages = emptyList(),
                 activeSubagents = emptyList(),
                 queuedMessages = emptyList(),
                 isStreaming = false,
                 usedTokens = 0,
+                diffFiles = emptyList(),
                 statusBanner = null
             )
         }
         if (isStandaloneActive()) {
-            localAcpClient.start(project.rootDir, project.extraDirs)
+            localAcpClient.start(targetCwd, targetExtraDirs)
         } else {
-            runCatching { createNewSession(cwdOverride = project.rootDir) }
+            runCatching { createNewSession(cwdOverride = targetCwd) }
+            refreshSessions()
         }
-        refreshSessions()
     }
 
     fun openSheet(sheet: ActiveSheet) {
@@ -2121,7 +2202,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     activeSheet = if (needsAuth && it.activeSheet == ActiveSheet.NONE) ActiveSheet.AUTH else it.activeSheet
                 )
             }
-            localAcpClient.start(engineManager.homeDir.absolutePath)
+            val activeProj = _uiState.value.preferences?.activeProject
+            val startCwd = activeProj?.rootDir?.takeIf { it.isNotBlank() }
+                ?: engineManager.homeDir.absolutePath
+            localAcpClient.start(startCwd, activeProj?.extraDirs.orEmpty())
         }
     }
 
@@ -2304,19 +2388,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         updatedList.add(newTool)
                     }
-                    msg.copy(toolCalls = updatedList, isStreaming = true)
+                    msg.copy(toolCalls = updatedList, isStreaming = loadingSessionId == null)
                 }
             }
             is AcpSessionEvent.PlanUpdate -> {
+                if (!acceptingStreamUpdates && loadingSessionId == null) return
                 activeUserMessageId = null
                 updateActiveAgentMessage { msg ->
-                    msg.copy(planSteps = event.entries, isStreaming = true)
+                    msg.copy(planSteps = event.entries, isStreaming = loadingSessionId == null)
                 }
             }
             is AcpSessionEvent.SubagentUpdate -> {
+                val allowActive = acceptingStreamUpdates || loadingSessionId != null
                 _uiState.update { state ->
                     val merged = state.activeSubagents.toMutableList()
                     event.subagents.forEach { incoming ->
+                        val isTerminal = incoming.status.lowercase() in terminalTaskStatuses
+                        if (!allowActive && !isTerminal) return@forEach
                         val idx = merged.indexOfFirst { it.id == incoming.id }
                         if (idx >= 0) {
                             val existing = merged[idx]
@@ -2325,7 +2413,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 role = incoming.role.ifBlank { existing.role },
                                 status = incoming.status.ifBlank { existing.status }
                             )
-                        } else {
+                        } else if (allowActive) {
                             merged.add(incoming)
                         }
                     }

@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CallSplit
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -63,8 +65,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.hambalapps.agymobile.R
 import com.hambalapps.agymobile.data.acp.SessionSummary
 import com.hambalapps.agymobile.data.local.ConnectionProfile
 import com.hambalapps.agymobile.data.local.LocalProject
@@ -103,6 +107,7 @@ fun SessionsDrawerContent(
     projects: List<LocalProject> = emptyList(),
     activeProjectId: String? = null,
     onSelectProject: (String) -> Unit = {},
+    onSelectNoProject: () -> Unit = {},
     onSaveProject: (name: String, rootDir: String, extraDirs: List<String>, existingId: String?) -> Unit = { _, _, _, _ -> },
     onDeleteProject: (String) -> Unit = {},
     onPickSystemFolder: ((String) -> Unit) -> Unit = {}
@@ -116,8 +121,7 @@ fun SessionsDrawerContent(
     var pickerTarget by remember { mutableStateOf<FolderPickerTarget?>(null) }
 
     val activeProject = projects.firstOrNull { it.id == activeProjectId }
-    val activeWorkspaceTitle = activeProject?.name
-        ?: workspaceCwd.trimEnd('/').substringAfterLast('/').ifBlank { "Workspace" }
+    val activeWorkspaceTitle = activeProject?.name ?: "General (No project)"
 
     ModalDrawerSheet(
         modifier = Modifier.width(312.dp),
@@ -138,20 +142,11 @@ fun SessionsDrawerContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Surface(
-                        modifier = Modifier.size(32.dp),
-                        shape = M3ExpressiveShape.Medium,
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_antigravity_logo),
+                        contentDescription = "Antigravity",
+                        modifier = Modifier.size(28.dp)
+                    )
                     Text(
                         text = "Antigravity",
                         style = MaterialTheme.typography.titleLarge,
@@ -217,7 +212,7 @@ fun SessionsDrawerContent(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Folder,
+                        imageVector = if (activeProject != null) Icons.Rounded.Folder else Icons.Rounded.ChatBubbleOutline,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
@@ -367,6 +362,23 @@ fun SessionsDrawerContent(
                         }
                     }
 
+                    NavigationDrawerItem(
+                        icon = { Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null) },
+                        label = {
+                            Text(
+                                "General (No project)",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        selected = activeProject == null,
+                        onClick = {
+                            onSelectNoProject()
+                            onCloseDrawer()
+                        },
+                        shape = M3ExpressiveShape.Full
+                    )
+
                     projects.forEach { project ->
                         NavigationDrawerItem(
                             icon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
@@ -378,10 +390,8 @@ fun SessionsDrawerContent(
                                 )
                             },
                             badge = {
-                                if (projects.size > 1) {
-                                    IconButton(onClick = { onDeleteProject(project.id) }) {
-                                        Icon(Icons.Rounded.Delete, contentDescription = "Delete project")
-                                    }
+                                IconButton(onClick = { onDeleteProject(project.id) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete project")
                                 }
                             },
                             selected = project.id == activeProjectId,
@@ -426,7 +436,7 @@ fun SessionsDrawerContent(
 
             // Scrollable Recent Chats
             Text(
-                text = "RECENT CHATS",
+                text = if (activeProject != null) "PROJECT CHATS" else "GENERAL CHATS",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp)
@@ -442,7 +452,11 @@ fun SessionsDrawerContent(
             ) {
                 if (sessions.isEmpty()) {
                     Text(
-                        text = "No saved chats yet",
+                        text = if (activeProject != null) {
+                            "No chats in ${activeProject.name} yet"
+                        } else {
+                            "No general chats yet"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)

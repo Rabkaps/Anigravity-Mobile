@@ -70,7 +70,7 @@ data class AppPreferences(
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
 
     val activeProject: LocalProject?
-        get() = projects.firstOrNull { it.id == activeProjectId } ?: projects.firstOrNull()
+        get() = if (activeProjectId.isBlank()) null else projects.firstOrNull { it.id == activeProjectId }
 }
 
 class SettingsRepository(private val context: Context) {
@@ -134,8 +134,8 @@ class SettingsRepository(private val context: Context) {
         }
         val decodedProjects = prefs[Keys.PROJECTS]?.let { raw ->
             runCatching { json.decodeFromString<List<LocalProject>>(raw) }.getOrNull()
-        }?.takeIf { it.isNotEmpty() } ?: listOf(defaultProject)
-        val activeProjId = prefs[Keys.ACTIVE_PROJECT_ID] ?: decodedProjects.first().id
+        } ?: emptyList()
+        val activeProjId = prefs[Keys.ACTIVE_PROJECT_ID] ?: ""
         AppPreferences(
             profiles = decodedProfiles,
             activeProfileId = activeId,
@@ -226,7 +226,7 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.PROJECTS]?.let { raw ->
                 runCatching { json.decodeFromString<List<LocalProject>>(raw) }.getOrNull()
-            }?.takeIf { it.isNotEmpty() } ?: listOf(defaultProject)
+            } ?: emptyList()
             val updated = if (current.any { it.id == project.id }) {
                 current.map { if (it.id == project.id) project else it }
             } else {
@@ -243,11 +243,11 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.PROJECTS]?.let { raw ->
                 runCatching { json.decodeFromString<List<LocalProject>>(raw) }.getOrNull()
-            } ?: listOf(defaultProject)
-            val filtered = current.filterNot { it.id == projectId }.ifEmpty { listOf(defaultProject) }
+            } ?: emptyList()
+            val filtered = current.filterNot { it.id == projectId }
             prefs[Keys.PROJECTS] = json.encodeToString(filtered)
             if (prefs[Keys.ACTIVE_PROJECT_ID] == projectId) {
-                prefs[Keys.ACTIVE_PROJECT_ID] = filtered.first().id
+                prefs[Keys.ACTIVE_PROJECT_ID] = ""
             }
         }
     }

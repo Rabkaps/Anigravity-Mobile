@@ -237,7 +237,7 @@ fun ChatScreen(
                 engineHomePath = viewModel.engineHomePath,
                 profiles = state.preferences?.profiles.orEmpty(),
                 activeProfileId = state.activeProfile?.id,
-                sessions = state.savedSessions,
+                sessions = state.filteredSessionsForActiveWorkspace,
                 onNewChat = viewModel::startFreshChat,
                 onForkChat = viewModel::forkConversation,
                 onSelectProfile = viewModel::selectProfile,
@@ -251,6 +251,7 @@ fun ChatScreen(
                 projects = state.preferences?.projects.orEmpty(),
                 activeProjectId = state.preferences?.activeProjectId,
                 onSelectProject = viewModel::selectProject,
+                onSelectNoProject = viewModel::selectNoProject,
                 onSaveProject = viewModel::saveProject,
                 onDeleteProject = viewModel::deleteProject,
                 onPickSystemFolder = onPickSystemFolder
@@ -1259,10 +1260,11 @@ internal fun MessageBubbleItem(
                     }
                 }
 
-                message.toolCalls.forEach { tool ->
-                    key(tool.toolCallId) {
-                        ToolCallCard(tool = tool, onOpenDiff = onOpenDiff)
-                    }
+                if (message.toolCalls.isNotEmpty()) {
+                    ToolCallsGroupPill(
+                        tools = message.toolCalls,
+                        onOpenDiff = onOpenDiff
+                    )
                 }
 
                 if (message.text.isNotBlank()) {
@@ -1413,10 +1415,28 @@ private fun ThinkingPill(thinkingText: String) {
 }
 
 @Composable
-private fun ToolCallCard(tool: ToolCallUi, onOpenDiff: () -> Unit) {
-    var expanded by remember { mutableStateOf(tool.imageBase64 != null) }
-    val isDone = tool.status == "completed"
-    val iconTint = if (isDone) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+private fun ToolCallsGroupPill(
+    tools: List<ToolCallUi>,
+    onOpenDiff: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val terminalStatuses = remember { setOf("completed", "failed", "error", "cancelled", "done") }
+    val runningTools = remember(tools) {
+        tools.filter { it.status.lowercase() !in terminalStatuses }
+    }
+    val hasRunning = runningTools.isNotEmpty()
+    val hasFailed = remember(tools) {
+        tools.any { it.status.lowercase() in setOf("failed", "error") }
+    }
+    val hasDiff = remember(tools) {
+        tools.any { it.diffPath != null }
+    }
+    val screenshotTools = remember(tools) {
+        tools.filter { it.imageBase64 != null }
+    }
+    val summaryText = remember(tools, runningTools) {
+        formatToolCallsSummary(tools, runningTools)
+    }
 
     Surface(
         shape = M3ExpressiveShape.LargeIncreased,
@@ -1429,131 +1449,307 @@ private fun ToolCallCard(tool: ToolCallUi, onOpenDiff: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    modifier = Modifier.size(30.dp),
-                    shape = CircleShape,
-                    color = iconTint.copy(alpha = 0.14f)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isDone) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = iconTint
-                            )
-                        } else {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp),
-                                color = iconTint
-                            )
-                        }
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = tool.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                when {
+                    hasRunning -> CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                        color = MaterialTheme.colorScheme.primary
                     )
-                    if (tool.diffPath != null) {
-                        Text(
-                            text = tool.diffPath,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    hasFailed -> Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.tertiary
+                    )
                 }
-                if (tool.diffPath != null) {
+
+                Text(
+                    text = summaryText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                if (hasDiff) {
                     Surface(
                         onClick = onOpenDiff,
                         shape = M3ExpressiveShape.Full,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         Text(
-                            text = "View diff",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "Diff",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
-                } else {
-                    Text(
-                        text = tool.status,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
+
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
-            // Inline screenshot preview from `android_screenshot`
-            tool.imageBase64?.let { b64 ->
-                val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = b64) {
-                    value = withContext(Dispatchers.Default) {
-                        runCatching {
-                            val bytes = Base64.decode(b64, Base64.DEFAULT)
-                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                            var sample = 1
-                            while ((bounds.outWidth / sample) > 1080 || (bounds.outHeight / sample) > 1080) {
-                                sample *= 2
+            if (screenshotTools.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    screenshotTools.forEach { tool ->
+                        key(tool.toolCallId) {
+                            tool.imageBase64?.let { b64 ->
+                                val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = b64) {
+                                    value = withContext(Dispatchers.Default) {
+                                        runCatching {
+                                            val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                                            var sample = 1
+                                            while ((bounds.outWidth / sample) > 1080 || (bounds.outHeight / sample) > 1080) {
+                                                sample *= 2
+                                            }
+                                            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+                                        }.getOrNull()
+                                    }
+                                }
+                                bitmap?.let { decoded ->
+                                    Image(
+                                        bitmap = decoded,
+                                        contentDescription = "Android screen capture",
+                                        contentScale = ContentScale.FillWidth,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 260.dp)
+                                            .clip(M3ExpressiveShape.Large)
+                                    )
+                                }
                             }
-                            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
-                        }.getOrNull()
+                        }
                     }
-                }
-                bitmap?.let { decoded ->
-                    Image(
-                        bitmap = decoded,
-                        contentDescription = "Android screen capture",
-                        contentScale = ContentScale.FillWidth,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                            .clip(M3ExpressiveShape.Large)
-                    )
                 }
             }
 
             AnimatedVisibility(
-                visible = expanded && tool.textOutput.isNotBlank(),
+                visible = expanded,
                 enter = fadeIn() + expandVertically(M3ExpressiveMotion.adaptiveSpatialFast()),
                 exit = fadeOut() + shrinkVertically(M3ExpressiveMotion.adaptiveSpatialFast())
             ) {
-                Surface(
-                    shape = M3ExpressiveShape.Medium,
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    val linkColor = MaterialTheme.colorScheme.primary
-                    val linkedOutput = remember(tool.textOutput, linkColor) {
-                        linkifyPlainText(tool.textOutput.take(2000), linkColor)
-                    }
-                    SelectionContainer {
-                        Text(
-                            text = linkedOutput,
-                            style = MonoCodeStyle,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp)
-                        )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                    )
+                    tools.forEach { tool ->
+                        key(tool.toolCallId) {
+                            CompactToolCallRow(tool = tool, onOpenDiff = onOpenDiff)
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CompactToolCallRow(
+    tool: ToolCallUi,
+    onOpenDiff: () -> Unit
+) {
+    var showOutput by remember { mutableStateOf(false) }
+    val statusLower = tool.status.lowercase()
+    val isDone = statusLower == "completed" || statusLower == "done"
+    val isFailed = statusLower == "failed" || statusLower == "error"
+    val hasOutput = tool.textOutput.isNotBlank()
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .let { base ->
+                    if (hasOutput) base.clickable { showOutput = !showOutput } else base
+                }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            when {
+                isFailed -> Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.error
+                )
+                isDone -> Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.tertiary
+                )
+                else -> CircularProgressIndicator(
+                    strokeWidth = 1.5.dp,
+                    modifier = Modifier.size(14.dp),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Text(
+                text = tool.title,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+
+            if (tool.diffPath != null) {
+                Text(
+                    text = "Diff",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clickable(onClick = onOpenDiff)
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+            }
+
+            if (hasOutput) {
+                Icon(
+                    imageVector = if (showOutput) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (showOutput) "Hide output" else "Show output",
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showOutput && hasOutput,
+            enter = fadeIn() + expandVertically(M3ExpressiveMotion.adaptiveSpatialFast()),
+            exit = fadeOut() + shrinkVertically(M3ExpressiveMotion.adaptiveSpatialFast())
+        ) {
+            Surface(
+                shape = M3ExpressiveShape.Medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                modifier = Modifier.padding(bottom = 4.dp)
+            ) {
+                val linkColor = MaterialTheme.colorScheme.primary
+                val linkedOutput = remember(tool.textOutput, linkColor) {
+                    linkifyPlainText(tool.textOutput.take(2000), linkColor)
+                }
+                SelectionContainer {
+                    Text(
+                        text = linkedOutput,
+                        style = MonoCodeStyle,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatToolCallsSummary(
+    tools: List<ToolCallUi>,
+    runningTools: List<ToolCallUi>
+): String {
+    if (runningTools.isNotEmpty()) {
+        val current = runningTools.last().title.trim().ifBlank { "Working…" }
+        return if (tools.size == 1) {
+            current
+        } else {
+            "$current (${tools.size - runningTools.size}/${tools.size})"
+        }
+    }
+    if (tools.size == 1) {
+        return tools.first().title.trim().ifBlank { "1 action" }
+    }
+
+    var edited = 0
+    var files = 0
+    var cmds = 0
+    var other = 0
+
+    tools.forEach { tool ->
+        val kindLower = tool.kind.lowercase()
+        val titleTrimmed = tool.title.trim()
+        val isEdited = tool.diffPath != null ||
+            kindLower.contains("edit") ||
+            kindLower.contains("write")
+        val isFile = !isEdited && (
+            kindLower.contains("read") ||
+                kindLower.contains("file") ||
+                kindLower.contains("search") ||
+                titleTrimmed.startsWith("File ", ignoreCase = true) ||
+                titleTrimmed.startsWith("Read ", ignoreCase = true)
+            )
+        val isCmd = !isEdited && !isFile && (
+            kindLower.contains("exec") ||
+                kindLower.contains("bash") ||
+                kindLower.contains("shell") ||
+                kindLower.contains("command") ||
+                kindLower.contains("terminal") ||
+                titleTrimmed.startsWith("ls ", ignoreCase = true) ||
+                titleTrimmed.startsWith("find ", ignoreCase = true) ||
+                titleTrimmed.startsWith("git ", ignoreCase = true) ||
+                titleTrimmed.startsWith("sh ", ignoreCase = true) ||
+                titleTrimmed.startsWith("adb ", ignoreCase = true) ||
+                titleTrimmed.startsWith("cat ", ignoreCase = true) ||
+                titleTrimmed.startsWith("grep ", ignoreCase = true) ||
+                titleTrimmed.startsWith("rg ", ignoreCase = true)
+            )
+        when {
+            isEdited -> edited++
+            isFile -> files++
+            isCmd -> cmds++
+            else -> other++
+        }
+    }
+
+    return when {
+        edited > 0 && files == 0 && cmds == 0 && other == 0 ->
+            "Edited $edited file${if (edited == 1) "" else "s"}"
+        cmds > 0 && edited == 0 && files == 0 && other == 0 ->
+            "Ran $cmds command${if (cmds == 1) "" else "s"}"
+        files > 0 && edited == 0 && cmds == 0 && other == 0 ->
+            "Read $files file${if (files == 1) "" else "s"}"
+        edited == 0 && files == 0 && cmds == 0 ->
+            "${tools.size} actions completed"
+        else -> {
+            val parts = buildList {
+                if (edited > 0) add("$edited edited")
+                if (cmds > 0) add("$cmds cmd${if (cmds == 1) "" else "s"}")
+                if (files > 0) add("$files file${if (files == 1) "" else "s"}")
+                if (other > 0) add("$other other")
+            }
+            "${tools.size} actions · ${parts.joinToString(", ")}"
         }
     }
 }
