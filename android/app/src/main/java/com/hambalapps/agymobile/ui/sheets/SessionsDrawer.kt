@@ -74,6 +74,7 @@ import com.hambalapps.agymobile.data.local.ConnectionProfile
 import com.hambalapps.agymobile.data.local.LocalProject
 import com.hambalapps.agymobile.ui.chat.ActiveSheet
 import com.hambalapps.agymobile.ui.chat.detectTextDirection
+import com.hambalapps.agymobile.ui.chat.shortenDisplayPath
 import com.hambalapps.agymobile.ui.theme.M3ExpressiveMotion
 import com.hambalapps.agymobile.ui.theme.M3ExpressiveShape
 import androidx.compose.runtime.produceState
@@ -383,11 +384,20 @@ fun SessionsDrawerContent(
                         NavigationDrawerItem(
                             icon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
                             label = {
-                                Text(
-                                    project.name,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column {
+                                    Text(
+                                        project.name,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        shortenDisplayPath(project.rootDir, engineHome = engineHomePath),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             },
                             badge = {
                                 IconButton(onClick = { onDeleteProject(project.id) }) {

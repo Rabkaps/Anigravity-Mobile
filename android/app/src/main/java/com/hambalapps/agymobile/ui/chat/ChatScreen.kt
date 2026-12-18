@@ -137,6 +137,7 @@ import com.hambalapps.agymobile.ui.sheets.ArtifactReviewSheet
 import com.hambalapps.agymobile.ui.sheets.AuthSheet
 import com.hambalapps.agymobile.ui.sheets.DiffViewerSheet
 import com.hambalapps.agymobile.ui.sheets.ElicitationSheet
+import com.hambalapps.agymobile.ui.sheets.FilePreviewSheet
 import com.hambalapps.agymobile.ui.sheets.ModeAndModelSheet
 import com.hambalapps.agymobile.ui.sheets.SessionsDrawerContent
 import com.hambalapps.agymobile.ui.sheets.TasksDrawerContent
@@ -163,6 +164,7 @@ fun ChatScreen(
     val tasksDrawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    var previewFileRef by remember { mutableStateOf<FilePathReference?>(null) }
 
     val showSlashPalette = remember(state.composerText) {
         state.composerText.startsWith("/") && !state.composerText.contains(' ')
@@ -403,6 +405,9 @@ fun ChatScreen(
                                             message = msg,
                                             onOpenDiff = { viewModel.openSheet(ActiveSheet.DIFF) },
                                             onUndo = { viewModel.undoFromMessage(msg.id) },
+                                            workspaceCwd = state.workspaceCwd,
+                                            engineHome = viewModel.engineHomePath,
+                                            onFileLinkClick = { previewFileRef = it },
                                             modifier = Modifier.animateItem(
                                                 placementSpec = M3ExpressiveMotion.adaptiveSpatialDefault()
                                             )
@@ -429,7 +434,8 @@ fun ChatScreen(
                             state.btwSideNote?.let { note ->
                                 BtwSideNoteCard(
                                     note = note,
-                                    onDismiss = viewModel::dismissBtwSideNote
+                                    onDismiss = viewModel::dismissBtwSideNote,
+                                    onFileLinkClick = { previewFileRef = it }
                                 )
                             }
                         }
@@ -604,6 +610,15 @@ fun ChatScreen(
             onDismiss = viewModel::closeSheet
         )
         ActiveSheet.NONE -> Unit
+    }
+
+    previewFileRef?.let { ref ->
+        FilePreviewSheet(
+            fileRef = ref,
+            workspaceCwd = state.workspaceCwd,
+            engineHome = viewModel.engineHomePath,
+            onDismiss = { previewFileRef = null }
+        )
     }
 }
 
@@ -823,7 +838,8 @@ private fun BrowserUrlBanner(
 @Composable
 private fun BtwSideNoteCard(
     note: BtwSideNoteUi,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null
 ) {
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
@@ -925,7 +941,10 @@ private fun BtwSideNoteCard(
                         .verticalScroll(rememberScrollState())
                         .padding(top = 4.dp)
                 ) {
-                    MarkdownText(markdown = note.answer)
+                    MarkdownText(
+                        markdown = note.answer,
+                        onFileLinkClick = onFileLinkClick
+                    )
                 }
             }
             if (!note.error.isNullOrBlank()) {
@@ -1136,6 +1155,9 @@ internal fun MessageBubbleItem(
     message: ChatMessageUi,
     onOpenDiff: () -> Unit,
     onUndo: () -> Unit = {},
+    workspaceCwd: String = "",
+    engineHome: String = "",
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     when (message.role) {
@@ -1263,14 +1285,17 @@ internal fun MessageBubbleItem(
                 if (message.toolCalls.isNotEmpty()) {
                     ToolCallsGroupPill(
                         tools = message.toolCalls,
-                        onOpenDiff = onOpenDiff
+                        onOpenDiff = onOpenDiff,
+                        workspaceCwd = workspaceCwd,
+                        engineHome = engineHome
                     )
                 }
 
                 if (message.text.isNotBlank()) {
                     MarkdownText(
                         markdown = message.text,
-                        modifier = Modifier.padding(horizontal = 4.dp)
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                        onFileLinkClick = onFileLinkClick
                     )
                 }
 
@@ -1417,7 +1442,9 @@ private fun ThinkingPill(thinkingText: String) {
 @Composable
 private fun ToolCallsGroupPill(
     tools: List<ToolCallUi>,
-    onOpenDiff: () -> Unit
+    onOpenDiff: () -> Unit,
+    workspaceCwd: String = "",
+    engineHome: String = ""
 ) {
     var expanded by remember { mutableStateOf(false) }
     val terminalStatuses = remember { setOf("completed", "failed", "error", "cancelled", "done") }
@@ -1434,8 +1461,8 @@ private fun ToolCallsGroupPill(
     val screenshotTools = remember(tools) {
         tools.filter { it.imageBase64 != null }
     }
-    val summaryText = remember(tools, runningTools) {
-        formatToolCallsSummary(tools, runningTools)
+    val summaryText = remember(tools, runningTools, workspaceCwd, engineHome) {
+        formatToolCallsSummary(tools, runningTools, workspaceCwd, engineHome)
     }
 
     Surface(
@@ -1567,7 +1594,12 @@ private fun ToolCallsGroupPill(
                     )
                     tools.forEach { tool ->
                         key(tool.toolCallId) {
-                            CompactToolCallRow(tool = tool, onOpenDiff = onOpenDiff)
+                            CompactToolCallRow(
+                                tool = tool,
+                                onOpenDiff = onOpenDiff,
+                                workspaceCwd = workspaceCwd,
+                                engineHome = engineHome
+                            )
                         }
                     }
                 }
@@ -1579,7 +1611,9 @@ private fun ToolCallsGroupPill(
 @Composable
 private fun CompactToolCallRow(
     tool: ToolCallUi,
-    onOpenDiff: () -> Unit
+    onOpenDiff: () -> Unit,
+    workspaceCwd: String = "",
+    engineHome: String = ""
 ) {
     var showOutput by remember { mutableStateOf(false) }
     val statusLower = tool.status.lowercase()
@@ -1618,8 +1652,11 @@ private fun CompactToolCallRow(
                 )
             }
 
+            val displayTitle = remember(tool.title, workspaceCwd, engineHome) {
+                formatToolTitleForDisplay(tool.title, workspaceCwd, engineHome)
+            }
             Text(
-                text = tool.title,
+                text = displayTitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -1678,10 +1715,13 @@ private fun CompactToolCallRow(
 
 private fun formatToolCallsSummary(
     tools: List<ToolCallUi>,
-    runningTools: List<ToolCallUi>
+    runningTools: List<ToolCallUi>,
+    workspaceCwd: String = "",
+    engineHome: String = ""
 ): String {
     if (runningTools.isNotEmpty()) {
-        val current = runningTools.last().title.trim().ifBlank { "Working…" }
+        val current = formatToolTitleForDisplay(runningTools.last().title, workspaceCwd, engineHome)
+            .ifBlank { "Working…" }
         return if (tools.size == 1) {
             current
         } else {
@@ -1689,7 +1729,8 @@ private fun formatToolCallsSummary(
         }
     }
     if (tools.size == 1) {
-        return tools.first().title.trim().ifBlank { "1 action" }
+        return formatToolTitleForDisplay(tools.first().title, workspaceCwd, engineHome)
+            .ifBlank { "1 action" }
     }
 
     var edited = 0
@@ -1796,6 +1837,8 @@ internal fun FloatingComposerSection(
             RunningTasksPill(
                 runningTools = state.runningTasks,
                 runningSubagents = activeSubagents,
+                workspaceCwd = state.workspaceCwd,
+                engineHome = "",
                 onStop = onStop,
                 onOpenTasksDrawer = onOpenTasksDrawer
             )
@@ -1993,14 +2036,16 @@ internal fun FloatingComposerSection(
 private fun RunningTasksPill(
     runningTools: List<ToolCallUi>,
     runningSubagents: List<com.hambalapps.agymobile.data.acp.AcpSubagentInfo>,
+    workspaceCwd: String = "",
+    engineHome: String = "",
     onStop: () -> Unit = {},
     onOpenTasksDrawer: () -> Unit = {}
 ) {
     var expanded by remember { mutableStateOf(false) }
     val totalCount = runningTools.size + runningSubagents.size
-    val primaryLabel = runningTools.firstOrNull()?.title
-        ?: runningSubagents.firstOrNull()?.role
-        ?: "Running task"
+    val primaryLabel = runningTools.firstOrNull()?.title?.let {
+        formatToolTitleForDisplay(it, workspaceCwd, engineHome)
+    } ?: runningSubagents.firstOrNull()?.role ?: "Running task"
 
     Surface(
         onClick = { expanded = !expanded },
@@ -2070,8 +2115,9 @@ private fun RunningTasksPill(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     runningTools.forEach { tool ->
+                        val label = formatToolTitleForDisplay(tool.title, workspaceCwd, engineHome)
                         Text(
-                            text = "• ${tool.title}",
+                            text = "• $label",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             maxLines = 1,

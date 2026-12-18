@@ -249,7 +249,8 @@ private fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
 @Composable
 fun MarkdownText(
     markdown: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
@@ -271,8 +272,8 @@ fun MarkdownText(
                             else -> MaterialTheme.typography.labelLarge
                         }
                         val dir = remember(block.text) { detectTextDirection(block.text) }
-                        val styled = remember(block.text, codeBg, codeFg, linkColor) {
-                            buildInlineStyled(block.text, codeBg, codeFg, linkColor)
+                        val styled = remember(block.text, codeBg, codeFg, linkColor, onFileLinkClick) {
+                            buildInlineStyled(block.text, codeBg, codeFg, linkColor, onFileLinkClick)
                         }
                         Text(
                             text = styled,
@@ -286,8 +287,8 @@ fun MarkdownText(
                     }
                     is MarkdownBlock.Paragraph -> {
                         val dir = remember(block.text) { detectTextDirection(block.text) }
-                        val styled = remember(block.text, codeBg, codeFg, linkColor) {
-                            buildInlineStyled(block.text, codeBg, codeFg, linkColor)
+                        val styled = remember(block.text, codeBg, codeFg, linkColor, onFileLinkClick) {
+                            buildInlineStyled(block.text, codeBg, codeFg, linkColor, onFileLinkClick)
                         }
                         Text(
                             text = styled,
@@ -302,7 +303,8 @@ fun MarkdownText(
                             items = block.items,
                             codeBg = codeBg,
                             codeFg = codeFg,
-                            linkColor = linkColor
+                            linkColor = linkColor,
+                            onFileLinkClick = onFileLinkClick
                         )
                     }
                     is MarkdownBlock.OrderedList -> {
@@ -310,13 +312,14 @@ fun MarkdownText(
                             items = block.items,
                             codeBg = codeBg,
                             codeFg = codeFg,
-                            linkColor = linkColor
+                            linkColor = linkColor,
+                            onFileLinkClick = onFileLinkClick
                         )
                     }
                     is MarkdownBlock.Blockquote -> {
                         val dir = remember(block.text) { detectTextDirection(block.text) }
-                        val styled = remember(block.text, codeBg, codeFg, linkColor) {
-                            buildInlineStyled(block.text, codeBg, codeFg, linkColor)
+                        val styled = remember(block.text, codeBg, codeFg, linkColor, onFileLinkClick) {
+                            buildInlineStyled(block.text, codeBg, codeFg, linkColor, onFileLinkClick)
                         }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -357,7 +360,8 @@ fun MarkdownText(
                             rows = block.rows,
                             codeBg = codeBg,
                             codeFg = codeFg,
-                            linkColor = linkColor
+                            linkColor = linkColor,
+                            onFileLinkClick = onFileLinkClick
                         )
                     }
                     is MarkdownBlock.CodeFence -> {
@@ -376,7 +380,8 @@ private fun MarkdownListBlock(
     items: List<MarkdownListItem>,
     codeBg: Color,
     codeFg: Color,
-    linkColor: Color
+    linkColor: Color,
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -384,8 +389,8 @@ private fun MarkdownListBlock(
     ) {
         items.forEach { item ->
             val dir = remember(item.text) { detectTextDirection(item.text) }
-            val styled = remember(item.text, codeBg, codeFg, linkColor) {
-                buildInlineStyled(item.text, codeBg, codeFg, linkColor)
+            val styled = remember(item.text, codeBg, codeFg, linkColor, onFileLinkClick) {
+                buildInlineStyled(item.text, codeBg, codeFg, linkColor, onFileLinkClick)
             }
             Row(
                 modifier = Modifier
@@ -417,7 +422,8 @@ private fun MarkdownTableBlock(
     rows: List<List<String>>,
     codeBg: Color,
     codeFg: Color,
-    linkColor: Color
+    linkColor: Color,
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -437,8 +443,8 @@ private fun MarkdownTableBlock(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 headers.forEach { header ->
-                    val styled = remember(header, codeBg, codeFg, linkColor) {
-                        buildInlineStyled(header, codeBg, codeFg, linkColor)
+                    val styled = remember(header, codeBg, codeFg, linkColor, onFileLinkClick) {
+                        buildInlineStyled(header, codeBg, codeFg, linkColor, onFileLinkClick)
                     }
                     Text(
                         text = styled,
@@ -455,8 +461,8 @@ private fun MarkdownTableBlock(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     row.forEach { cell ->
-                        val styled = remember(cell, codeBg, codeFg, linkColor) {
-                            buildInlineStyled(cell, codeBg, codeFg, linkColor)
+                        val styled = remember(cell, codeBg, codeFg, linkColor, onFileLinkClick) {
+                            buildInlineStyled(cell, codeBg, codeFg, linkColor, onFileLinkClick)
                         }
                         Text(
                             text = styled,
@@ -586,20 +592,70 @@ internal fun linkifyPlainText(input: String, linkColor: Color): AnnotatedString 
     }
 }
 
+private fun AnnotatedString.Builder.appendFileLink(
+    ref: FilePathReference,
+    displayLabel: String,
+    inlineCodeBg: Color,
+    inlineCodeFg: Color,
+    onFileLinkClick: ((FilePathReference) -> Unit)?
+) {
+    append(LRI)
+    withLink(
+        LinkAnnotation.Clickable(
+            tag = "file",
+            styles = TextLinkStyles(
+                style = SpanStyle(
+                    fontFamily = FontFamily.Monospace,
+                    color = inlineCodeFg,
+                    background = inlineCodeBg,
+                    textDecoration = TextDecoration.Underline
+                )
+            ),
+            linkInteractionListener = {
+                onFileLinkClick?.invoke(ref)
+            }
+        )
+    ) {
+        append(" $displayLabel ")
+    }
+    append(PDI)
+}
+
+private fun consumeBareFileUrl(input: String, start: Int): String? {
+    if (!input.regionMatches(start, "file://", 0, 7, ignoreCase = true)) return null
+    var end = start
+    while (end < input.length) {
+        val ch = input[end]
+        if (ch.isWhitespace() || ch == '<' || ch == '>' || ch == '"' || ch == '\'' || ch == '`') break
+        end++
+    }
+    var raw = input.substring(start, end)
+    while (raw.isNotEmpty()) {
+        val last = raw.last()
+        val isTrailingPunct = last in ".,;:!?" ||
+            (last == ')' && raw.count { it == '(' } < raw.count { it == ')' })
+        if (!isTrailingPunct) break
+        raw = raw.dropLast(1)
+    }
+    return raw.takeIf { it.length > 7 }
+}
+
 private fun buildInlineStyled(
     input: String,
     inlineCodeBg: Color,
     inlineCodeFg: Color,
-    linkColor: Color
+    linkColor: Color,
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null
 ): AnnotatedString = buildAnnotatedString {
-    appendInlineStyled(input, inlineCodeBg, inlineCodeFg, linkColor)
+    appendInlineStyled(input, inlineCodeBg, inlineCodeFg, linkColor, onFileLinkClick)
 }
 
 private fun AnnotatedString.Builder.appendInlineStyled(
     input: String,
     inlineCodeBg: Color,
     inlineCodeFg: Color,
-    linkColor: Color
+    linkColor: Color,
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null
 ) {
     var i = 0
     while (i < input.length) {
@@ -619,6 +675,41 @@ private fun AnnotatedString.Builder.appendInlineStyled(
                             i = closeParen + 1
                             continue
                         }
+                        if (url.startsWith("file://", ignoreCase = true)) {
+                            val parsed = parseFileUri(url)
+                            if (parsed != null) {
+                                val cleanLabel = label.trim()
+                                val baseLabel = if (cleanLabel.startsWith("file://", ignoreCase = true) ||
+                                    (cleanLabel.contains('/') && cleanLabel.length > 36)
+                                ) {
+                                    parsed.basename
+                                } else {
+                                    cleanLabel.ifBlank { parsed.basename }
+                                }
+                                val lineSuffix = if (parsed.startLine != null &&
+                                    !baseLabel.contains(':') &&
+                                    !baseLabel.contains("#L", ignoreCase = true)
+                                ) {
+                                    if (parsed.endLine != null && parsed.endLine != parsed.startLine) {
+                                        ":${parsed.startLine}-${parsed.endLine}"
+                                    } else {
+                                        ":${parsed.startLine}"
+                                    }
+                                } else {
+                                    ""
+                                }
+                                val displayLabel = baseLabel + lineSuffix
+                                appendFileLink(
+                                    ref = parsed.copy(label = displayLabel),
+                                    displayLabel = displayLabel,
+                                    inlineCodeBg = inlineCodeBg,
+                                    inlineCodeFg = inlineCodeFg,
+                                    onFileLinkClick = onFileLinkClick
+                                )
+                                i = closeParen + 1
+                                continue
+                            }
+                        }
                     }
                 }
                 append(input[i++])
@@ -632,11 +723,34 @@ private fun AnnotatedString.Builder.appendInlineStyled(
                     append(input[i++])
                 }
             }
+            input.regionMatches(i, "file://", 0, 7, ignoreCase = true) -> {
+                val fileUrl = consumeBareFileUrl(input, i)
+                val parsed = fileUrl?.let(::parseFileUri)
+                if (fileUrl != null && parsed != null) {
+                    val suffix = when {
+                        parsed.startLine != null && parsed.endLine != null && parsed.endLine != parsed.startLine ->
+                            ":${parsed.startLine}-${parsed.endLine}"
+                        parsed.startLine != null -> ":${parsed.startLine}"
+                        else -> ""
+                    }
+                    val displayLabel = parsed.basename + suffix
+                    appendFileLink(
+                        ref = parsed.copy(label = displayLabel),
+                        displayLabel = displayLabel,
+                        inlineCodeBg = inlineCodeBg,
+                        inlineCodeFg = inlineCodeFg,
+                        onFileLinkClick = onFileLinkClick
+                    )
+                    i += fileUrl.length
+                } else {
+                    append(input[i++])
+                }
+            }
             input.startsWith("***", i) -> {
                 val end = input.indexOf("***", i + 3)
                 if (end > i + 3) {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
-                        appendInlineStyled(input.substring(i + 3, end), inlineCodeBg, inlineCodeFg, linkColor)
+                        appendInlineStyled(input.substring(i + 3, end), inlineCodeBg, inlineCodeFg, linkColor, onFileLinkClick)
                     }
                     i = end + 3
                 } else {
@@ -647,7 +761,7 @@ private fun AnnotatedString.Builder.appendInlineStyled(
                 val end = input.indexOf("**", i + 2)
                 if (end > i + 2) {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        appendInlineStyled(input.substring(i + 2, end), inlineCodeBg, inlineCodeFg, linkColor)
+                        appendInlineStyled(input.substring(i + 2, end), inlineCodeBg, inlineCodeFg, linkColor, onFileLinkClick)
                     }
                     i = end + 2
                 } else {
@@ -658,7 +772,7 @@ private fun AnnotatedString.Builder.appendInlineStyled(
                 val end = input.indexOf("__", i + 2)
                 if (end > i + 2) {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        appendInlineStyled(input.substring(i + 2, end), inlineCodeBg, inlineCodeFg, linkColor)
+                        appendInlineStyled(input.substring(i + 2, end), inlineCodeBg, inlineCodeFg, linkColor, onFileLinkClick)
                     }
                     i = end + 2
                 } else {
@@ -669,7 +783,7 @@ private fun AnnotatedString.Builder.appendInlineStyled(
                 val end = input.indexOf("~~", i + 2)
                 if (end > i + 2) {
                     withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                        appendInlineStyled(input.substring(i + 2, end), inlineCodeBg, inlineCodeFg, linkColor)
+                        appendInlineStyled(input.substring(i + 2, end), inlineCodeBg, inlineCodeFg, linkColor, onFileLinkClick)
                     }
                     i = end + 2
                 } else {
@@ -700,7 +814,7 @@ private fun AnnotatedString.Builder.appendInlineStyled(
                 val lineBreak = input.indexOf('\n', i + 1)
                 if (end > i + 1 && (lineBreak == -1 || end < lineBreak)) {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        appendInlineStyled(input.substring(i + 1, end), inlineCodeBg, inlineCodeFg, linkColor)
+                        appendInlineStyled(input.substring(i + 1, end), inlineCodeBg, inlineCodeFg, linkColor, onFileLinkClick)
                     }
                     i = end + 1
                 } else {
