@@ -8,14 +8,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -23,9 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import com.hambalapps.agymobile.R
 import com.hambalapps.agymobile.ui.theme.LocalReducedMotion
 import kotlin.math.PI
 import kotlin.math.sin
@@ -160,106 +155,144 @@ fun AntigravityHeroEmblem(modifier: Modifier = Modifier) {
     } else {
         lerp(primary, Color.White, 0.72f)
     }
+    val coreStarEnd = if (isLightSurface) {
+        lerp(secondary, primary, 0.40f)
+    } else {
+        lerp(secondary, Color.White, 0.42f)
+    }
+    val starPath = remember { Path() }
 
-    Box(
-        modifier = modifier.size(188.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val pulse = pulseState.value
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            val center = Offset(cx, cy)
-            val minDim = size.minDimension
+    Canvas(modifier = modifier.size(188.dp)) {
+        val pulse = pulseState.value
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val center = Offset(cx, cy)
+        val minDim = size.minDimension
 
-            // 1. Wide ambient atmospheric glow dissolving smoothly to Transparent
-            val ambientRadius = minDim * 0.49f
-            val ambientAlpha = (if (isLightSurface) 0.28f else 0.38f) * pulse
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.00f to primary.copy(alpha = ambientAlpha),
-                        0.24f to primary.copy(alpha = ambientAlpha * 0.68f),
-                        0.50f to secondary.copy(alpha = ambientAlpha * 0.30f),
-                        0.78f to tertiary.copy(alpha = ambientAlpha * 0.09f),
-                        1.00f to Color.Transparent
-                    ),
-                    center = center,
-                    radius = ambientRadius
+        // 1. Wide ambient atmospheric glow dissolving smoothly to Transparent
+        val ambientRadius = minDim * 0.49f
+        val ambientAlpha = (if (isLightSurface) 0.28f else 0.38f) * pulse
+        drawCircle(
+            brush = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0.00f to primary.copy(alpha = ambientAlpha),
+                    0.24f to primary.copy(alpha = ambientAlpha * 0.68f),
+                    0.50f to secondary.copy(alpha = ambientAlpha * 0.30f),
+                    0.78f to tertiary.copy(alpha = ambientAlpha * 0.09f),
+                    1.00f to Color.Transparent
                 ),
-                radius = ambientRadius,
-                center = center
-            )
-
-            // 2. Two soft off-center nebula wisps for organic depth
-            val wisp1Center = Offset(cx + minDim * 0.10f, cy - minDim * 0.08f)
-            val wisp1Radius = minDim * 0.32f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        secondary.copy(alpha = 0.18f * pulse),
-                        Color.Transparent
-                    ),
-                    center = wisp1Center,
-                    radius = wisp1Radius
-                ),
-                radius = wisp1Radius,
-                center = wisp1Center
-            )
-
-            val wisp2Center = Offset(cx - minDim * 0.11f, cy + minDim * 0.09f)
-            val wisp2Radius = minDim * 0.28f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        tertiary.copy(alpha = 0.16f * pulse),
-                        Color.Transparent
-                    ),
-                    center = wisp2Center,
-                    radius = wisp2Radius
-                ),
-                radius = wisp2Radius,
-                center = wisp2Center
-            )
-
-            // 3. Focused luminous core bloom right behind the logo
-            val coreRadius = minDim * 0.26f
-            val coreAlpha = (if (isLightSurface) 0.36f else 0.56f) * pulse
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to coreStarStart.copy(alpha = coreAlpha),
-                        0.42f to primary.copy(alpha = coreAlpha * 0.48f),
-                        1.0f to Color.Transparent
-                    ),
-                    center = center,
-                    radius = coreRadius
-                ),
-                radius = coreRadius,
-                center = center
-            )
-
-            // 4. Delicate fading starlight dust motes radiating outward
-            val dustMotes = listOf(
-                Triple(Offset(cx - minDim * 0.21f, cy - minDim * 0.08f), 2.1.dp.toPx(), 0.48f),
-                Triple(Offset(cx + minDim * 0.22f, cy + minDim * 0.07f), 1.8.dp.toPx(), 0.38f),
-                Triple(Offset(cx - minDim * 0.04f, cy - minDim * 0.24f), 1.6.dp.toPx(), 0.30f),
-                Triple(Offset(cx + minDim * 0.06f, cy + minDim * 0.23f), 1.5.dp.toPx(), 0.22f)
-            )
-            dustMotes.forEach { (pos, radius, alpha) ->
-                drawCircle(
-                    color = primary.copy(alpha = alpha * pulse),
-                    radius = radius,
-                    center = pos
-                )
-            }
-        }
-
-        Image(
-            painter = painterResource(id = R.drawable.ic_antigravity_logo),
-            contentDescription = "Antigravity",
-            modifier = Modifier.size(84.dp)
+                center = center,
+                radius = ambientRadius
+            ),
+            radius = ambientRadius,
+            center = center
         )
+
+        // 2. Two soft off-center nebula wisps for organic depth
+        val wisp1Center = Offset(cx + minDim * 0.10f, cy - minDim * 0.08f)
+        val wisp1Radius = minDim * 0.32f
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    secondary.copy(alpha = 0.18f * pulse),
+                    Color.Transparent
+                ),
+                center = wisp1Center,
+                radius = wisp1Radius
+            ),
+            radius = wisp1Radius,
+            center = wisp1Center
+        )
+
+        val wisp2Center = Offset(cx - minDim * 0.11f, cy + minDim * 0.09f)
+        val wisp2Radius = minDim * 0.28f
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    tertiary.copy(alpha = 0.16f * pulse),
+                    Color.Transparent
+                ),
+                center = wisp2Center,
+                radius = wisp2Radius
+            ),
+            radius = wisp2Radius,
+            center = wisp2Center
+        )
+
+        // 3. Focused luminous core bloom right behind the main star
+        val coreRadius = minDim * 0.26f
+        val coreAlpha = (if (isLightSurface) 0.36f else 0.56f) * pulse
+        drawCircle(
+            brush = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0.0f to coreStarStart.copy(alpha = coreAlpha),
+                    0.42f to primary.copy(alpha = coreAlpha * 0.48f),
+                    1.0f to Color.Transparent
+                ),
+                center = center,
+                radius = coreRadius
+            ),
+            radius = coreRadius,
+            center = center
+        )
+
+        // 4. Main central 4-point star + outer soft halo + bright inner glint
+        val mainOuter = minDim * 0.175f
+        val mainInner = mainOuter * 0.29f
+        fillFourPointStarPath(starPath, center, mainOuter * 1.22f, mainInner * 1.22f)
+        drawPath(
+            path = starPath,
+            color = primary.copy(alpha = (if (isLightSurface) 0.22f else 0.34f) * pulse)
+        )
+
+        fillFourPointStarPath(starPath, center, mainOuter, mainInner)
+        drawPath(
+            path = starPath,
+            brush = Brush.linearGradient(
+                colors = listOf(coreStarStart, coreStarEnd),
+                start = Offset(cx - mainOuter, cy - mainOuter),
+                end = Offset(cx + mainOuter, cy + mainOuter)
+            )
+        )
+
+        fillFourPointStarPath(starPath, center, mainOuter * 0.48f, mainInner * 0.48f)
+        drawPath(
+            path = starPath,
+            color = if (isLightSurface) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.85f)
+        )
+
+        // 5. Upper-right companion 4-point sparkle
+        val companionCenter = Offset(cx + minDim * 0.145f, cy - minDim * 0.135f)
+        val companionOuter = mainOuter * 0.38f
+        fillFourPointStarPath(starPath, companionCenter, companionOuter, companionOuter * 0.30f)
+        drawPath(
+            path = starPath,
+            color = coreStarStart.copy(alpha = 0.88f * pulse)
+        )
+
+        // 6. Lower-left micro 4-point sparkle
+        val microCenter = Offset(cx - minDim * 0.14f, cy + minDim * 0.13f)
+        val microOuter = mainOuter * 0.24f
+        fillFourPointStarPath(starPath, microCenter, microOuter, microOuter * 0.32f)
+        drawPath(
+            path = starPath,
+            color = secondary.copy(alpha = 0.68f * pulse)
+        )
+
+        // 7. Delicate fading starlight dust motes radiating outward
+        val dustMotes = listOf(
+            Triple(Offset(cx - minDim * 0.21f, cy - minDim * 0.08f), 2.1.dp.toPx(), 0.48f),
+            Triple(Offset(cx + minDim * 0.22f, cy + minDim * 0.07f), 1.8.dp.toPx(), 0.38f),
+            Triple(Offset(cx - minDim * 0.04f, cy - minDim * 0.24f), 1.6.dp.toPx(), 0.30f),
+            Triple(Offset(cx + minDim * 0.06f, cy + minDim * 0.23f), 1.5.dp.toPx(), 0.22f)
+        )
+        dustMotes.forEach { (pos, radius, alpha) ->
+            drawCircle(
+                color = primary.copy(alpha = alpha * pulse),
+                radius = radius,
+                center = pos
+            )
+        }
     }
 }
 
