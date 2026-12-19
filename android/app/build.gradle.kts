@@ -13,8 +13,8 @@ android {
         applicationId = "com.hambalapps.agymobile"
         minSdk = 26
         targetSdk = 28
-        versionCode = 30
-        versionName = "1.10.2"
+        versionCode = 31
+        versionName = "1.11.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

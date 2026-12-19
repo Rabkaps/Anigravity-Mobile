@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -34,18 +36,22 @@ import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Login
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -65,6 +71,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,6 +79,7 @@ import com.hambalapps.agymobile.R
 import com.hambalapps.agymobile.data.acp.SessionSummary
 import com.hambalapps.agymobile.data.local.ConnectionProfile
 import com.hambalapps.agymobile.data.local.LocalProject
+import com.hambalapps.agymobile.ui.chat.ActiveChatTabUi
 import com.hambalapps.agymobile.ui.chat.ActiveSheet
 import com.hambalapps.agymobile.ui.chat.detectTextDirection
 import com.hambalapps.agymobile.ui.chat.shortenDisplayPath
@@ -111,18 +119,34 @@ fun SessionsDrawerContent(
     onSelectNoProject: () -> Unit = {},
     onSaveProject: (name: String, rootDir: String, extraDirs: List<String>, existingId: String?) -> Unit = { _, _, _, _ -> },
     onDeleteProject: (String) -> Unit = {},
-    onPickSystemFolder: ((String) -> Unit) -> Unit = {}
+    onPickSystemFolder: ((String) -> Unit) -> Unit = {},
+    currentSessionId: String? = null,
+    activeChatTabs: List<ActiveChatTabUi> = emptyList(),
+    onSwitchLiveSession: (String) -> Unit = {},
+    onCloseLiveSession: (String) -> Unit = {}
 ) {
     var workspaceExpanded by remember { mutableStateOf(false) }
     var cwdInput by remember(workspaceCwd) { mutableStateOf(workspaceCwd) }
-    var showNewProjectForm by remember { mutableStateOf(false) }
+    var showProjectForm by remember { mutableStateOf(false) }
+    var editingProjectId by remember { mutableStateOf<String?>(null) }
     var newProjName by remember { mutableStateOf("") }
     var newProjRoot by remember(workspaceCwd) { mutableStateOf(workspaceCwd) }
     var newProjExtras by remember { mutableStateOf("") }
+    var pendingDeleteProject by remember { mutableStateOf<LocalProject?>(null) }
+    var sessionSearchQuery by remember { mutableStateOf("") }
     var pickerTarget by remember { mutableStateOf<FolderPickerTarget?>(null) }
 
     val activeProject = projects.firstOrNull { it.id == activeProjectId }
     val activeWorkspaceTitle = activeProject?.name ?: "General (No project)"
+    val activeWorkspaceSubtitle = shortenDisplayPath(workspaceCwd, engineHome = engineHomePath)
+    val liveSessionIds = remember(activeChatTabs) { activeChatTabs.map { it.sessionId }.toSet() }
+    val filteredSessions = remember(sessions, sessionSearchQuery) {
+        val q = sessionSearchQuery.trim().lowercase()
+        if (q.isEmpty()) sessions
+        else sessions.filter {
+            it.title.lowercase().contains(q) || it.cwd.lowercase().contains(q)
+        }
+    }
 
     ModalDrawerSheet(
         modifier = Modifier.width(312.dp),
@@ -230,6 +254,15 @@ fun SessionsDrawerContent(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (activeWorkspaceSubtitle.isNotBlank()) {
+                            Text(
+                                text = activeWorkspaceSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     Icon(
                         imageVector = if (workspaceExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -237,6 +270,60 @@ fun SessionsDrawerContent(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+
+            // 1-tap horizontal Project selector strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = activeProject == null,
+                    onClick = {
+                        onSelectNoProject()
+                        onCloseDrawer()
+                    },
+                    label = { Text("General", maxLines = 1) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.ChatBubbleOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                )
+                projects.forEach { project ->
+                    FilterChip(
+                        selected = project.id == activeProjectId,
+                        onClick = {
+                            onSelectProject(project.id)
+                            onCloseDrawer()
+                        },
+                        label = { Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.Folder,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    )
+                }
+                AssistChip(
+                    onClick = {
+                        editingProjectId = null
+                        newProjName = ""
+                        newProjRoot = workspaceCwd
+                        newProjExtras = ""
+                        showProjectForm = true
+                        workspaceExpanded = true
+                    },
+                    label = { Text("+ New", maxLines = 1) }
+                )
             }
 
             AnimatedVisibility(
@@ -247,6 +334,8 @@ fun SessionsDrawerContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = 300.dp)
+                        .verticalScroll(rememberScrollState())
                         .padding(top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -285,12 +374,25 @@ fun SessionsDrawerContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Projects", style = MaterialTheme.typography.labelLarge)
-                        TextButton(onClick = { showNewProjectForm = !showNewProjectForm }) {
-                            Text(if (showNewProjectForm) "Cancel" else "+ New")
+                        TextButton(
+                            onClick = {
+                                if (showProjectForm) {
+                                    showProjectForm = false
+                                    editingProjectId = null
+                                } else {
+                                    editingProjectId = null
+                                    newProjName = ""
+                                    newProjRoot = workspaceCwd
+                                    newProjExtras = ""
+                                    showProjectForm = true
+                                }
+                            }
+                        ) {
+                            Text(if (showProjectForm) "Cancel" else "+ New")
                         }
                     }
 
-                    if (showNewProjectForm) {
+                    if (showProjectForm) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = M3ExpressiveShape.Large,
@@ -300,6 +402,11 @@ fun SessionsDrawerContent(
                                 modifier = Modifier.padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                Text(
+                                    text = if (editingProjectId != null) "Edit Project" else "New Project",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                                 OutlinedTextField(
                                     value = newProjName,
                                     onValueChange = { newProjName = it },
@@ -347,17 +454,18 @@ fun SessionsDrawerContent(
                                         val extras = newProjExtras.split(",")
                                             .map { it.trim() }
                                             .filter { it.isNotBlank() }
-                                        onSaveProject(newProjName, newProjRoot, extras, null)
+                                        onSaveProject(newProjName, newProjRoot, extras, editingProjectId)
                                         newProjName = ""
                                         newProjExtras = ""
-                                        showNewProjectForm = false
+                                        editingProjectId = null
+                                        showProjectForm = false
                                         onCloseDrawer()
                                     },
                                     enabled = newProjName.isNotBlank() && newProjRoot.isNotBlank(),
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = M3ExpressiveShape.Full
                                 ) {
-                                    Text("Create & Open")
+                                    Text(if (editingProjectId != null) "Save Changes" else "Create & Open")
                                 }
                             }
                         }
@@ -400,8 +508,33 @@ fun SessionsDrawerContent(
                                 }
                             },
                             badge = {
-                                IconButton(onClick = { onDeleteProject(project.id) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete project")
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            editingProjectId = project.id
+                                            newProjName = project.name
+                                            newProjRoot = project.rootDir
+                                            newProjExtras = project.extraDirs.joinToString(", ")
+                                            showProjectForm = true
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Edit,
+                                            contentDescription = "Edit project",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { pendingDeleteProject = project },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Delete,
+                                            contentDescription = "Delete project",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             },
                             selected = project.id == activeProjectId,
@@ -442,7 +575,104 @@ fun SessionsDrawerContent(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
+
+            // Active Concurrent Chats
+            if (activeChatTabs.isNotEmpty()) {
+                Text(
+                    text = "ACTIVE CHATS (${activeChatTabs.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+                Spacer(Modifier.height(6.dp))
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    activeChatTabs.forEach { tab ->
+                        Surface(
+                            onClick = {
+                                onSwitchLiveSession(tab.sessionId)
+                                onCloseDrawer()
+                            },
+                            shape = M3ExpressiveShape.Large,
+                            color = if (tab.isCurrent) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                when {
+                                    tab.isStreaming -> CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    tab.hasUnreadUpdate -> Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.tertiary)
+                                    )
+                                    else -> Icon(
+                                        Icons.Rounded.ChatBubbleOutline,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = if (tab.isCurrent) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tab.title,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            textDirection = detectTextDirection(tab.title)
+                                        ),
+                                        color = if (tab.isCurrent) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (tab.runningTaskCount > 0) {
+                                        Text(
+                                            text = "${tab.runningTaskCount} running",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onCloseLiveSession(tab.sessionId) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Close chat",
+                                        modifier = Modifier.size(15.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
 
             // Scrollable Recent Chats
             Text(
@@ -451,35 +681,75 @@ fun SessionsDrawerContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
+            if (sessions.size > 5) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = sessionSearchQuery,
+                    onValueChange = { sessionSearchQuery = it },
+                    placeholder = { Text("Search chats…", style = MaterialTheme.typography.bodySmall) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        if (sessionSearchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { sessionSearchQuery = "" },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Clear search",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = M3ExpressiveShape.Full,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
             Spacer(Modifier.height(8.dp))
 
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (sessions.isEmpty()) {
-                    Text(
-                        text = if (activeProject != null) {
-                            "No chats in ${activeProject.name} yet"
-                        } else {
-                            "No general chats yet"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
-                    )
+                if (filteredSessions.isEmpty()) {
+                    item(key = "__empty_sessions__") {
+                        Text(
+                            text = when {
+                                sessionSearchQuery.isNotBlank() -> "No matching chats"
+                                activeProject != null -> "No chats in ${activeProject.name} yet"
+                                else -> "No general chats yet"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+                        )
+                    }
                 } else {
-                    sessions.take(15).forEach { session ->
+                    items(filteredSessions, key = { it.id }) { session ->
+                        val isCurrent = session.id == currentSessionId
+                        val isLive = session.id in liveSessionIds
                         Surface(
                             onClick = {
-                                onLoadSession(session.id)
+                                if (isLive) onSwitchLiveSession(session.id)
+                                else onLoadSession(session.id)
                                 onCloseDrawer()
                             },
                             shape = M3ExpressiveShape.Large,
-                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            color = if (isCurrent) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -494,17 +764,40 @@ fun SessionsDrawerContent(
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         textDirection = detectTextDirection(session.title)
                                     ),
+                                    color = if (isCurrent) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
                                         .weight(1f)
                                         .padding(end = 8.dp)
                                 )
-                                Text(
-                                    text = session.updatedAt.take(10),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (isLive) {
+                                        Surface(
+                                            shape = M3ExpressiveShape.Full,
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = "Live",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = session.updatedAt.take(10),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -579,6 +872,34 @@ fun SessionsDrawerContent(
                 )
             }
         }
+    }
+
+    pendingDeleteProject?.let { project ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteProject = null },
+            title = { Text("Delete project?") },
+            text = {
+                Text("Remove \"${project.name}\" from saved projects? Your files on disk won't be deleted.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteProject(project.id)
+                        pendingDeleteProject = null
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteProject = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     pickerTarget?.let { target ->

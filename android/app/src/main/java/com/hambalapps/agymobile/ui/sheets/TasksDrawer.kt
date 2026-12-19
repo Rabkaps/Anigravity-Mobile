@@ -18,31 +18,41 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,17 +65,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hambalapps.agymobile.data.acp.AcpSubagentInfo
+import com.hambalapps.agymobile.ui.chat.BtwMessageUi
 import com.hambalapps.agymobile.ui.chat.ChatUiState
+import com.hambalapps.agymobile.ui.chat.FilePathReference
+import com.hambalapps.agymobile.ui.chat.MarkdownText
+import com.hambalapps.agymobile.ui.chat.MessageRole
+import com.hambalapps.agymobile.ui.chat.RightDrawerTab
 import com.hambalapps.agymobile.ui.chat.ToolCallUi
 import com.hambalapps.agymobile.ui.components.ConnectedButtonGroup
 import com.hambalapps.agymobile.ui.components.ExpressiveLoadingIndicator
 import com.hambalapps.agymobile.ui.theme.M3ExpressiveMotion
 import com.hambalapps.agymobile.ui.theme.M3ExpressiveShape
 import com.hambalapps.agymobile.ui.theme.MonoCodeStyle
+import kotlinx.coroutines.delay
 
 private val TERMINAL_STATUSES = setOf("completed", "failed", "error", "cancelled", "done")
 
@@ -74,7 +92,13 @@ fun TasksDrawerContent(
     state: ChatUiState,
     onStopTurn: () -> Unit,
     onOpenDiff: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onSelectTab: (RightDrawerTab) -> Unit = {},
+    onBtwInputChange: (String) -> Unit = {},
+    onSendBtw: (String?) -> Unit = {},
+    onStopBtw: () -> Unit = {},
+    onClearBtw: () -> Unit = {},
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null
 ) {
     val allTools = state.allToolCalls
     val runningTools = state.runningTasks
@@ -109,7 +133,7 @@ fun TasksDrawerContent(
 
     ModalDrawerSheet(
         modifier = Modifier
-            .widthIn(max = 360.dp)
+            .widthIn(max = 380.dp)
             .fillMaxHeight(),
         drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         drawerShape = M3ExpressiveShape.ExtraLarge
@@ -128,25 +152,41 @@ fun TasksDrawerContent(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Tasks & Progress",
+                        text = if (state.rightDrawerTab == RightDrawerTab.TASKS) {
+                            "Tasks & Progress"
+                        } else {
+                            "/btw Side Chat"
+                        },
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (runningCount == 0 && completedCount == 0) {
-                            if (state.isStreaming) "Agent streaming…" else "Idle"
+                        text = if (state.rightDrawerTab == RightDrawerTab.TASKS) {
+                            if (runningCount == 0 && completedCount == 0) {
+                                if (state.isStreaming) "Agent streaming…" else "Idle"
+                            } else {
+                                "$runningCount running · $completedCount done"
+                            }
                         } else {
-                            "$runningCount running · $completedCount done"
+                            when {
+                                state.btwIsStreaming -> "Answering…"
+                                runningCount > 0 -> "Live · $runningCount running"
+                                state.isStreaming -> "Main agent streaming"
+                                else -> "Synced with main chat"
+                            }
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (runningCount > 0) {
+                        color = if (
+                            (state.rightDrawerTab == RightDrawerTab.TASKS && runningCount > 0) ||
+                            (state.rightDrawerTab == RightDrawerTab.BTW && (state.btwIsStreaming || runningCount > 0))
+                        ) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     )
                 }
-                if (isActive) {
+                if (state.rightDrawerTab == RightDrawerTab.TASKS && isActive) {
                     FilledTonalButton(
                         onClick = onStopTurn,
                         shape = M3ExpressiveShape.Full
@@ -160,80 +200,381 @@ fun TasksDrawerContent(
                         Spacer(Modifier.size(4.dp))
                         Text("Stop")
                     }
+                } else if (state.rightDrawerTab == RightDrawerTab.BTW && state.btwMessages.isNotEmpty()) {
+                    IconButton(onClick = onClearBtw, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Clear BTW chat",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close tasks menu"
+                        contentDescription = "Close side drawer"
                     )
                 }
             }
 
-            val planSteps = state.latestPlanSteps
-            if (planSteps.isNotEmpty() || allTools.isNotEmpty()) {
-                TasksProgressCard(
-                    planSteps = planSteps,
-                    totalTools = allTools.size,
-                    doneTools = completedTools.size,
-                    isRunning = runningCount > 0 || state.isStreaming
-                )
-            }
-
             ConnectedButtonGroup(
-                options = listOf("All", "Running", "Done"),
-                selectedIndex = selectedFilter,
-                onSelect = { selectedFilter = it },
+                options = listOf("Tasks", "BTW"),
+                selectedIndex = if (state.rightDrawerTab == RightDrawerTab.TASKS) 0 else 1,
+                onSelect = { idx ->
+                    onSelectTab(if (idx == 0) RightDrawerTab.TASKS else RightDrawerTab.BTW)
+                },
                 modifier = Modifier.fillMaxWidth()
             )
 
-            LazyColumn(
+            if (state.rightDrawerTab == RightDrawerTab.BTW) {
+                BtwSideChatContent(
+                    messages = state.btwMessages,
+                    inputText = state.btwInputText,
+                    isStreaming = state.btwIsStreaming,
+                    mainAgentRunningCount = runningCount,
+                    mainAgentStreaming = state.isStreaming,
+                    onInputChange = onBtwInputChange,
+                    onSend = onSendBtw,
+                    onStop = onStopBtw,
+                    onFileLinkClick = onFileLinkClick,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                val planSteps = state.latestPlanSteps
+                if (planSteps.isNotEmpty() || allTools.isNotEmpty()) {
+                    TasksProgressCard(
+                        planSteps = planSteps,
+                        totalTools = allTools.size,
+                        doneTools = completedTools.size,
+                        isRunning = runningCount > 0 || state.isStreaming
+                    )
+                }
+
+                ConnectedButtonGroup(
+                    options = listOf("All", "Running", "Done"),
+                    selectedIndex = selectedFilter,
+                    onSelect = { selectedFilter = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (state.isStreaming && state.activeThinkingText.isNotBlank() && selectedFilter != 2) {
+                        item(key = "__live_thinking__") {
+                            LiveReasoningLogCard(thinkingText = state.activeThinkingText)
+                        }
+                    }
+
+                    if (filteredSubagents.isNotEmpty()) {
+                        itemsIndexed(
+                            items = filteredSubagents,
+                            key = { idx, sub -> "sub:${sub.id}:$idx" }
+                        ) { _, sub ->
+                            SubagentTaskCard(subagent = sub)
+                        }
+                    }
+
+                    if (filteredTools.isEmpty() && filteredSubagents.isEmpty() && !(state.isStreaming && state.activeThinkingText.isNotBlank() && selectedFilter != 2)) {
+                        item(key = "__empty_tasks__") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = M3ExpressiveShape.Large,
+                                color = MaterialTheme.colorScheme.surfaceContainer
+                            ) {
+                                Text(
+                                    text = when (selectedFilter) {
+                                        1 -> "No tasks currently running."
+                                        2 -> "No completed tasks yet."
+                                        else -> "Tool runs, subagents, and live command outputs will appear here."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        itemsIndexed(
+                            items = filteredTools,
+                            key = { idx, tool -> "tool:${tool.toolCallId}:$idx" }
+                        ) { _, tool ->
+                            TaskLogCard(
+                                tool = tool,
+                                onOpenDiff = onOpenDiff
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BtwSideChatContent(
+    messages: List<BtwMessageUi>,
+    inputText: String,
+    isStreaming: Boolean,
+    mainAgentRunningCount: Int,
+    mainAgentStreaming: Boolean,
+    onInputChange: (String) -> Unit,
+    onSend: (String?) -> Unit,
+    onStop: () -> Unit,
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    LaunchedEffect(messages.lastOrNull()?.text?.length) {
+        if (messages.isNotEmpty() && messages.lastOrNull()?.isStreaming == true) {
+            listState.scrollToItem(messages.lastIndex, Int.MAX_VALUE)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Surface(
+            shape = M3ExpressiveShape.Full,
+            color = if (mainAgentRunningCount > 0 || mainAgentStreaming) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+        ) {
+            Text(
+                text = when {
+                    mainAgentRunningCount > 0 -> "Live snapshot · $mainAgentRunningCount tool(s) running"
+                    mainAgentStreaming -> "Live snapshot · main agent streaming"
+                    else -> "Read-only side chat · synced with main agent"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (mainAgentRunningCount > 0 || mainAgentStreaming) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+
+        if (messages.isEmpty()) {
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (state.isStreaming && state.activeThinkingText.isNotBlank() && selectedFilter != 2) {
-                    item(key = "__live_thinking__") {
-                        LiveReasoningLogCard(thinkingText = state.activeThinkingText)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = M3ExpressiveShape.Large,
+                    color = MaterialTheme.colorScheme.surfaceContainer
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Ask anything alongside the main agent",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Every message includes a live snapshot of what the main agent is doing right now — without interrupting it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
-
-                if (filteredSubagents.isNotEmpty()) {
-                    itemsIndexed(
-                        items = filteredSubagents,
-                        key = { idx, sub -> "sub:${sub.id}:$idx" }
-                    ) { _, sub ->
-                        SubagentTaskCard(subagent = sub)
+                val quickPrompts = listOf(
+                    "What is the agent doing right now?",
+                    "Summarize progress so far"
+                )
+                quickPrompts.forEach { prompt ->
+                    Surface(
+                        onClick = { onSend(prompt) },
+                        shape = M3ExpressiveShape.Full,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        )
+                    ) {
+                        Text(
+                            text = prompt,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                        )
                     }
                 }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(messages, key = { it.id }) { msg ->
+                    BtwMessageBubble(
+                        message = msg,
+                        onFileLinkClick = onFileLinkClick
+                    )
+                }
+            }
+        }
 
-                if (filteredTools.isEmpty() && filteredSubagents.isEmpty() && !(state.isStreaming && state.activeThinkingText.isNotBlank() && selectedFilter != 2)) {
-                    item(key = "__empty_tasks__") {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = M3ExpressiveShape.Large,
-                            color = MaterialTheme.colorScheme.surfaceContainer
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = inputText,
+                onValueChange = onInputChange,
+                placeholder = {
+                    Text(
+                        text = "Ask a side question…",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                maxLines = 4,
+                shape = M3ExpressiveShape.Large,
+                modifier = Modifier.weight(1f)
+            )
+            if (isStreaming) {
+                FilledIconButton(
+                    onClick = onStop,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    ),
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Stop,
+                        contentDescription = "Stop BTW reply"
+                    )
+                }
+            } else {
+                FilledIconButton(
+                    onClick = { onSend(null) },
+                    enabled = inputText.isNotBlank(),
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowUpward,
+                        contentDescription = "Send BTW message"
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BtwMessageBubble(
+    message: BtwMessageUi,
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null
+) {
+    val isUser = message.role == MessageRole.USER
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
+
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(max = 310.dp),
+            shape = M3ExpressiveShape.Large,
+            color = if (isUser) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (isUser) {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                } else {
+                    if (message.isStreaming && message.text.isBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            ExpressiveLoadingIndicator()
                             Text(
-                                text = when (selectedFilter) {
-                                    1 -> "No tasks currently running."
-                                    2 -> "No completed tasks yet."
-                                    else -> "Tool runs, subagents, and live command outputs will appear here."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(16.dp)
+                                text = "Thinking…",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                } else {
-                    itemsIndexed(
-                        items = filteredTools,
-                        key = { idx, tool -> "tool:${tool.toolCallId}:$idx" }
-                    ) { _, tool ->
-                        TaskLogCard(
-                            tool = tool,
-                            onOpenDiff = onOpenDiff
+                    if (message.text.isNotBlank()) {
+                        MarkdownText(
+                            markdown = message.text,
+                            onFileLinkClick = onFileLinkClick
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(message.text))
+                                    copied = true
+                                },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy reply",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = if (copied) {
+                                        MaterialTheme.colorScheme.tertiary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    if (!message.error.isNullOrBlank()) {
+                        Text(
+                            text = message.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
                         )
                     }
                 }

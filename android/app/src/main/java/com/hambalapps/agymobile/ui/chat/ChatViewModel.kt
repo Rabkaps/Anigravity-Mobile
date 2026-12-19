@@ -6,11 +6,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.hambalapps.agymobile.data.acp.AcpAuthMethod
 import com.hambalapps.agymobile.data.acp.AcpClientEvent
+import com.hambalapps.agymobile.data.acp.AcpConfigOption
 import com.hambalapps.agymobile.data.acp.AcpElicitationRequest
 import com.hambalapps.agymobile.data.acp.AcpParser
 import com.hambalapps.agymobile.data.acp.AcpPermissionRequest
 import com.hambalapps.agymobile.data.acp.AcpRpcException
 import com.hambalapps.agymobile.data.acp.AcpSessionEvent
+import com.hambalapps.agymobile.data.acp.AcpSubagentInfo
 import com.hambalapps.agymobile.data.acp.AcpWebSocketClient
 import com.hambalapps.agymobile.data.acp.BridgeApiClient
 import com.hambalapps.agymobile.data.acp.HealthResponse
@@ -52,6 +54,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.util.concurrent.ConcurrentHashMap
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -68,7 +71,28 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     sealed interface UiEffect {
         data object LaunchVoiceInput : UiEffect
         data object OpenSessionsDrawer : UiEffect
+        data class OpenRightDrawer(val tab: RightDrawerTab) : UiEffect
     }
+
+    private data class LiveChatSession(
+        val sessionId: String,
+        val title: String,
+        val workspaceCwd: String,
+        val messages: List<ChatMessageUi> = emptyList(),
+        val queuedMessages: List<QueuedMessageUi> = emptyList(),
+        val activeSubagents: List<AcpSubagentInfo> = emptyList(),
+        val configOptions: List<AcpConfigOption> = emptyList(),
+        val isStreaming: Boolean = false,
+        val usedTokens: Int = 0,
+        val maxTokens: Int = 1_000_000,
+        val activeAgentMessageId: String? = null,
+        val activeUserMessageId: String? = null,
+        val acceptingStreamUpdates: Boolean = false,
+        val turnGeneration: Long = 0L,
+        val promptJob: Job? = null,
+        val hasUnreadUpdate: Boolean = false,
+        val updatedAtMs: Long = System.currentTimeMillis()
+    )
 
     private val _uiState = MutableStateFlow(
         ChatUiState(
@@ -98,6 +122,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var loadingSessionId: String? = null
     @Volatile
     private var btwSessionId: String? = null
+    @Volatile
+    private var activeBtwAgentMessageId: String? = null
+    private val liveSessions = ConcurrentHashMap<String, LiveChatSession>()
 
     private val terminalTaskStatuses = setOf("completed", "failed", "error", "cancelled", "done")
 
@@ -275,7 +302,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
                 val curSid = _uiState.value.sessionId
-                if (reqSid.isNotEmpty() && curSid != null && reqSid != curSid) return
+                if (reqSid.isNotEmpty() && curSid != null && reqSid != curSid && !liveSessions.containsKey(reqSid)) return
                 val policy = _uiState.value.preferences?.permissionPolicy ?: "request_review"
                 val kindLower = event.request.kind.lowercase()
                 val autoOptionId = event.request.options.firstOrNull {
@@ -301,7 +328,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
                 val curSid = _uiState.value.sessionId
-                if (reqSid.isNotEmpty() && curSid != null && reqSid != curSid) return
+                if (reqSid.isNotEmpty() && curSid != null && reqSid != curSid && !liveSessions.containsKey(reqSid)) return
                 _uiState.update {
                     it.copy(elicitationQueue = it.elicitationQueue + event.request)
                 }
@@ -318,7 +345,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun connectToProfile(profile: ConnectionProfile) {
-        _uiState.update { it.copy(statusBanner = null, workspaceCwd = profile.defaultCwd.ifBlank { engineManager.homeDir.absolutePath }) }
+        btwJob?.cancel()
+        btwJob = null
+        btwSessionId = null
+        activeBtwAgentMessageId = null
+        clearAllLiveSessions(sendCancel = false)
+        _uiState.update { it.copy(statusBanner = null, btwIsStreaming = false, workspaceCwd = profile.defaultCwd.ifBlank { engineManager.homeDir.absolutePath }) }
         if (profile.isStandalone) {
             acpClient.disconnect()
             refreshStandaloneStatus()
@@ -702,7 +734,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onSlashCommandPicked(spec: SlashCommandSpec) {
         if (spec.command.equals("/btw", ignoreCase = true)) {
-            _uiState.update { it.copy(composerText = "/btw ") }
+            openRightDrawer(RightDrawerTab.BTW)
             return
         }
         when (spec.target) {
@@ -756,129 +788,311 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             "/btw" -> {
                 val arg = rawCommand.trim().substringAfter(' ', "").trim()
                 if (arg.isNotEmpty()) {
-                    askBtwSideQuestion(arg)
+                    sendBtwMessage(arg)
+                } else {
+                    openRightDrawer(RightDrawerTab.BTW)
                 }
             }
         }
     }
 
-    fun dismissBtwSideNote() {
+    fun selectRightDrawerTab(tab: RightDrawerTab) {
+        _uiState.update { it.copy(rightDrawerTab = tab) }
+    }
+
+    fun updateBtwInputText(text: String) {
+        _uiState.update { it.copy(btwInputText = text) }
+    }
+
+    fun openRightDrawer(tab: RightDrawerTab) {
+        _uiState.update { it.copy(rightDrawerTab = tab) }
+        _uiEffects.tryEmit(UiEffect.OpenRightDrawer(tab))
+    }
+
+    fun stopBtwTurn() {
         btwJob?.cancel()
         btwJob = null
         val sid = btwSessionId
-        btwSessionId = null
         if (sid != null) {
             acpNotify(
                 method = "session/cancel",
                 params = buildJsonObject { put("sessionId", sid) }
             )
         }
-        _uiState.update { it.copy(btwSideNote = null) }
+        activeBtwAgentMessageId = null
+        _uiState.update { state ->
+            state.copy(
+                btwIsStreaming = false,
+                btwMessages = state.btwMessages.map { msg ->
+                    if (msg.isStreaming) msg.copy(isStreaming = false) else msg
+                }
+            )
+        }
     }
 
-    private fun askBtwSideQuestion(question: String) {
+    fun clearBtwChat() {
         btwJob?.cancel()
-        val prevSid = btwSessionId
+        btwJob = null
+        val sid = btwSessionId
         btwSessionId = null
-        if (prevSid != null) {
+        activeBtwAgentMessageId = null
+        if (sid != null) {
             acpNotify(
                 method = "session/cancel",
-                params = buildJsonObject { put("sessionId", prevSid) }
+                params = buildJsonObject { put("sessionId", sid) }
             )
         }
         _uiState.update {
-            it.copy(btwSideNote = BtwSideNoteUi(question = question, isLoading = true))
+            it.copy(
+                btwMessages = emptyList(),
+                btwIsStreaming = false
+            )
         }
+    }
+
+    private fun buildLiveMainAgentContextSnapshot(): String {
+        val state = _uiState.value
+        val runningTools = state.runningTasks
+        val allTools = state.allToolCalls
+        val completedTools = allTools.filter { it.status.lowercase() in terminalTaskStatuses }
+        val activeSubagents = state.activeSubagents.filter { it.status.lowercase() !in terminalTaskStatuses }
+        val planSteps = state.latestPlanSteps.take(12)
+        val thinking = state.activeThinkingText.trim()
+
+        return buildString {
+            appendLine("[Live Main Agent Snapshot]")
+            appendLine("Workspace: ${state.workspaceCwd.ifBlank { engineHomePath }}")
+            appendLine("Model: ${state.activeModelLabel} | Mode: ${state.activeModeLabel}")
+            appendLine(
+                "Main agent state: ${if (state.isStreaming) "STREAMING" else "IDLE"} | " +
+                    "Running tools: ${runningTools.size} | Active subagents: ${activeSubagents.size} | " +
+                    "Completed tools: ${completedTools.size}"
+            )
+
+            if (runningTools.isNotEmpty()) {
+                appendLine()
+                appendLine("Currently running tool calls:")
+                runningTools.forEach { tool ->
+                    val diffPart = tool.diffPath?.takeIf { it.isNotBlank() }?.let { " (file: $it)" }.orEmpty()
+                    appendLine("- [${tool.status}] (${tool.kind}) ${tool.title}$diffPart")
+                    val outTail = tool.textOutput.trim().takeLast(400)
+                    if (outTail.isNotBlank()) {
+                        appendLine("  output tail: ${outTail.replace("\n", "\n  ")}")
+                    }
+                }
+            }
+
+            if (activeSubagents.isNotEmpty()) {
+                appendLine()
+                appendLine("Active subagents:")
+                activeSubagents.forEach { sub ->
+                    val rolePart = sub.role.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+                    appendLine("- [${sub.status}] ${sub.name}$rolePart")
+                }
+            }
+
+            if (planSteps.isNotEmpty()) {
+                appendLine()
+                appendLine("Current plan steps:")
+                planSteps.forEachIndexed { idx, step ->
+                    appendLine("${idx + 1}. $step")
+                }
+            }
+
+            if (thinking.isNotBlank()) {
+                appendLine()
+                appendLine("Latest reasoning / thinking (tail):")
+                appendLine(thinking.takeLast(1200))
+            }
+
+            if (completedTools.isNotEmpty()) {
+                appendLine()
+                appendLine("Recent completed tool calls:")
+                completedTools.takeLast(6).forEach { tool ->
+                    val diffPart = tool.diffPath?.takeIf { it.isNotBlank() }?.let { " (file: $it)" }.orEmpty()
+                    appendLine("- [${tool.status}] (${tool.kind}) ${tool.title}$diffPart")
+                    val outTail = tool.textOutput.trim().takeLast(250)
+                    if (outTail.isNotBlank()) {
+                        appendLine("  output tail: ${outTail.replace("\n", "\n  ")}")
+                    }
+                }
+            }
+
+            if (state.queuedMessages.isNotEmpty()) {
+                appendLine()
+                appendLine("Queued user messages:")
+                state.queuedMessages.forEach { q ->
+                    appendLine("- ${q.text.take(200)}")
+                }
+            }
+
+            if (state.diffFiles.isNotEmpty()) {
+                appendLine()
+                appendLine("Modified files / diffs:")
+                state.diffFiles.take(15).forEach { d ->
+                    appendLine("- [${d.status}] ${d.path}")
+                }
+            }
+
+            val recentMsgs = state.messages.takeLast(6)
+            if (recentMsgs.isNotEmpty()) {
+                appendLine()
+                appendLine("Recent main conversation messages:")
+                recentMsgs.forEach { m ->
+                    val role = when (m.role) {
+                        MessageRole.USER -> "User"
+                        MessageRole.AGENT -> "Assistant"
+                        MessageRole.SYSTEM -> "System"
+                    }
+                    val snippet = if (m.isStreaming && m.text.length > 600) {
+                        "...${m.text.takeLast(600)}"
+                    } else {
+                        m.text.take(600)
+                    }
+                    val toolsSummary = if (m.toolCalls.isNotEmpty()) {
+                        val list = m.toolCalls.takeLast(5).joinToString(", ") { "${it.title} [${it.status}]" }
+                        " (tools: $list)"
+                    } else {
+                        ""
+                    }
+                    appendLine("$role${if (m.isStreaming) " [streaming]" else ""}$toolsSummary: $snippet")
+                }
+            }
+        }.trimEnd()
+    }
+
+    fun sendBtwMessage(overrideQuestion: String? = null) {
+        val question = (overrideQuestion ?: _uiState.value.btwInputText).trim()
+        if (question.isEmpty()) return
+
+        val wasStreaming = btwJob?.isActive == true
+        if (wasStreaming) {
+            btwJob?.cancel()
+            btwJob = null
+            val activeSid = btwSessionId
+            if (activeSid != null) {
+                acpNotify(
+                    method = "session/cancel",
+                    params = buildJsonObject { put("sessionId", activeSid) }
+                )
+            }
+        }
+
+        val userMsg = BtwMessageUi(role = MessageRole.USER, text = question)
+        val agentMsg = BtwMessageUi(role = MessageRole.AGENT, text = "", isStreaming = true)
+        activeBtwAgentMessageId = agentMsg.id
+
+        _uiState.update { state ->
+            val settledPrev = state.btwMessages.map { msg ->
+                if (msg.isStreaming) msg.copy(isStreaming = false) else msg
+            }
+            state.copy(
+                btwInputText = if (overrideQuestion == null) "" else state.btwInputText,
+                btwMessages = settledPrev + userMsg + agentMsg,
+                btwIsStreaming = true,
+                rightDrawerTab = RightDrawerTab.BTW
+            )
+        }
+        _uiEffects.tryEmit(UiEffect.OpenRightDrawer(RightDrawerTab.BTW))
+
         if (_uiState.value.connectionState != BridgeConnectionState.CONNECTED) {
-            _uiState.update {
-                it.copy(
-                    btwSideNote = BtwSideNoteUi(
-                        question = question,
-                        isLoading = false,
-                        error = "Connect to the engine first to use /btw."
-                    )
+            activeBtwAgentMessageId = null
+            _uiState.update { state ->
+                state.copy(
+                    btwIsStreaming = false,
+                    btwMessages = state.btwMessages.map { msg ->
+                        if (msg.id == agentMsg.id) {
+                            msg.copy(
+                                isStreaming = false,
+                                error = "Connect to the engine first to use /btw."
+                            )
+                        } else {
+                            msg
+                        }
+                    }
                 )
             }
             return
         }
+
         val cwd = _uiState.value.workspaceCwd.ifBlank { engineHomePath }
-        val contextSnippet = _uiState.value.messages
-            .takeLast(6)
-            .joinToString("\n") { m ->
-                val role = if (m.role == MessageRole.USER) "User" else "Assistant"
-                "$role: ${m.text.take(500)}"
-            }
+        val liveSnapshot = buildLiveMainAgentContextSnapshot()
         val fullPrompt = buildString {
-            if (contextSnippet.isNotBlank()) {
-                appendLine("Recent conversation context (read-only):")
-                appendLine(contextSnippet)
-                appendLine()
-            }
-            append("Side question: ")
+            appendLine(liveSnapshot)
+            appendLine()
+            appendLine("[User /btw message]")
             append(question)
         }
+
         btwJob = viewModelScope.launch {
-            var ephemeralId: String? = null
+            val targetMsgId = agentMsg.id
+            var reusedExistingSession = false
+            var sessionIdForTurn: String? = btwSessionId
             try {
-                val res = acpRequest(
-                    method = "session/new",
-                    params = buildJsonObject {
-                        put("cwd", cwd)
-                        put("mcpServers", JsonArray(emptyList()))
-                        put("_meta", buildJsonObject {
-                            put("antigravity", buildJsonObject {
-                                put("systemPrompt", buildJsonObject {
-                                    put(
-                                        "append",
-                                        "You are answering a quick, read-only /btw side question shown in a compact side-note card. Do NOT call tools, run commands, or modify files. Answer directly and concisely using clean Markdown formatting (headings, bullet lists, inline code, or code fences where helpful)."
-                                    )
+                if (sessionIdForTurn.isNullOrBlank()) {
+                    val res = acpRequest(
+                        method = "session/new",
+                        params = buildJsonObject {
+                            put("cwd", cwd)
+                            put("mcpServers", JsonArray(emptyList()))
+                            put("_meta", buildJsonObject {
+                                put("antigravity", buildJsonObject {
+                                    put("systemPrompt", buildJsonObject {
+                                        put(
+                                            "append",
+                                            "You are a continuable, read-only /btw side-chat assistant running alongside the main Antigravity agent. Every user message includes a fresh [Live Main Agent Snapshot] showing what the main agent is doing right now (active tool calls, command outputs, reasoning, plan steps, active subagents, modified files, and recent conversation). Use this live snapshot accurately to answer questions about current progress, explanations, or follow-ups. Do NOT call tools, run commands, or modify files. Answer directly and concisely using clean Markdown formatting."
+                                        )
+                                    })
                                 })
                             })
-                        })
-                    },
-                    skipAndroidMcp = true
-                )
-                val setup = AcpParser.parseSessionSetupResult(res)
-                ephemeralId = setup.sessionId.takeIf { it.isNotBlank() }
-                    ?: error("Could not start side-question session.")
-                btwSessionId = ephemeralId
+                        },
+                        skipAndroidMcp = true
+                    )
+                    val setup = AcpParser.parseSessionSetupResult(res)
+                    val createdId = setup.sessionId.takeIf { it.isNotBlank() }
+                        ?: error("Could not start side-chat session.")
+                    sessionIdForTurn = createdId
+                    btwSessionId = createdId
 
-                val activeModel = _uiState.value.modelOption?.currentValue.orEmpty()
-                if (activeModel.isNotBlank()) {
-                    val btwModelOpt = setup.configOptions.firstOrNull {
-                        it.isLegacyModel || it.category == "model" || it.id == "model"
-                    }
-                    if (btwModelOpt != null &&
-                        btwModelOpt.currentValue != activeModel &&
-                        btwModelOpt.options.any { it.value == activeModel }
-                    ) {
-                        runCatching {
-                            if (btwModelOpt.isLegacyModel) {
-                                acpRequest(
-                                    method = "session/set_model",
-                                    params = buildJsonObject {
-                                        put("sessionId", ephemeralId)
-                                        put("modelId", activeModel)
-                                    }
-                                )
-                            } else {
-                                acpRequest(
-                                    method = "session/set_config_option",
-                                    params = buildJsonObject {
-                                        put("sessionId", ephemeralId)
-                                        put("configId", btwModelOpt.id)
-                                        put("value", activeModel)
-                                    }
-                                )
+                    val activeModel = _uiState.value.modelOption?.currentValue.orEmpty()
+                    if (activeModel.isNotBlank()) {
+                        val btwModelOpt = setup.configOptions.firstOrNull {
+                            it.isLegacyModel || it.category == "model" || it.id == "model"
+                        }
+                        if (btwModelOpt != null &&
+                            btwModelOpt.currentValue != activeModel &&
+                            btwModelOpt.options.any { it.value == activeModel }
+                        ) {
+                            runCatching {
+                                if (btwModelOpt.isLegacyModel) {
+                                    acpRequest(
+                                        method = "session/set_model",
+                                        params = buildJsonObject {
+                                            put("sessionId", createdId)
+                                            put("modelId", activeModel)
+                                        }
+                                    )
+                                } else {
+                                    acpRequest(
+                                        method = "session/set_config_option",
+                                        params = buildJsonObject {
+                                            put("sessionId", createdId)
+                                            put("configId", btwModelOpt.id)
+                                            put("value", activeModel)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
+                } else {
+                    reusedExistingSession = true
                 }
 
                 acpRequest(
                     method = "session/prompt",
                     params = buildJsonObject {
-                        put("sessionId", ephemeralId)
+                        put("sessionId", sessionIdForTurn)
                         put(
                             "prompt",
                             buildJsonArray {
@@ -892,32 +1106,47 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     timeoutMs = 120_000L
                 )
                 delay(150L)
-                if (btwSessionId == ephemeralId) {
+                if (activeBtwAgentMessageId == targetMsgId) {
+                    activeBtwAgentMessageId = null
                     _uiState.update { state ->
-                        val note = state.btwSideNote ?: return@update state
-                        val emptyErr = if (note.answer.isBlank() && note.error.isNullOrBlank()) {
-                            "No response received for this side question."
-                        } else {
-                            note.error
-                        }
                         state.copy(
-                            btwSideNote = note.copy(
-                                isLoading = false,
-                                error = emptyErr
-                            )
+                            btwIsStreaming = false,
+                            btwMessages = state.btwMessages.map { msg ->
+                                if (msg.id == targetMsgId) {
+                                    val emptyErr = if (msg.text.isBlank() && msg.error.isNullOrBlank()) {
+                                        "No response received for this side message."
+                                    } else {
+                                        msg.error
+                                    }
+                                    msg.copy(isStreaming = false, error = emptyErr)
+                                } else {
+                                    msg
+                                }
+                            }
                         )
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                if (ephemeralId == null || btwSessionId == ephemeralId) {
+                if (reusedExistingSession && btwSessionId == sessionIdForTurn) {
+                    btwSessionId = null
+                }
+                if (activeBtwAgentMessageId == targetMsgId) {
+                    activeBtwAgentMessageId = null
                     _uiState.update { state ->
                         state.copy(
-                            btwSideNote = state.btwSideNote?.copy(
-                                isLoading = false,
-                                error = err.message ?: "Side question failed"
-                            )
+                            btwIsStreaming = false,
+                            btwMessages = state.btwMessages.map { msg ->
+                                if (msg.id == targetMsgId) {
+                                    msg.copy(
+                                        isStreaming = false,
+                                        error = err.message ?: "Side chat request failed"
+                                    )
+                                } else {
+                                    msg
+                                }
+                            }
                         )
                     }
                 }
@@ -952,19 +1181,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
         if (raw.startsWith("/btw", ignoreCase = true) && (raw.length == 4 || raw[4].isWhitespace())) {
             val query = raw.substring(4).trim()
-            if (query.isEmpty()) {
-                _uiState.update {
-                    it.copy(
-                        statusBanner = "Usage: /btw <side question>",
-                        composerText = if (overridePrompt == null) "/btw " else it.composerText
-                    )
-                }
-                return
-            }
             if (overridePrompt == null) {
                 _uiState.update { it.copy(composerText = "") }
             }
-            askBtwSideQuestion(query)
+            if (query.isEmpty()) {
+                openRightDrawer(RightDrawerTab.BTW)
+            } else {
+                sendBtwMessage(query)
+            }
             return
         }
 
@@ -1073,7 +1297,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        activePromptJob = viewModelScope.launch {
+        val targetAgentId = agentMsg.id
+        val job = viewModelScope.launch {
             try {
                 acpRequest(
                     method = "session/prompt",
@@ -1085,17 +1310,34 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 // Allow any trailing session/update chunks already queued in _events to drain into UI.
                 delay(80)
-                if (myGen == turnGeneration) {
-                    finalizeAgentTurn()
+                if (_uiState.value.sessionId == sessionId) {
+                    if (myGen == turnGeneration) {
+                        finalizeAgentTurn()
+                    }
+                } else {
+                    finalizeBackgroundSession(sessionId = sessionId, expectedGen = myGen, targetAgentId = targetAgentId)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                if (myGen == turnGeneration) {
-                    appendAgentError(err.message ?: "Prompt failed")
+                val errMsg = err.message ?: "Prompt failed"
+                if (_uiState.value.sessionId == sessionId) {
+                    if (myGen == turnGeneration) {
+                        appendAgentError(errMsg)
+                    }
+                } else {
+                    finalizeBackgroundSession(
+                        sessionId = sessionId,
+                        expectedGen = myGen,
+                        targetAgentId = targetAgentId,
+                        errorText = errMsg
+                    )
                 }
             }
         }
+        activePromptJob = job
+        snapshotCurrentForegroundSession()
+        publishActiveChatTabs()
     }
 
     fun cancelTurn() {
@@ -1115,7 +1357,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         settleTurnState(finalTaskStatus = "cancelled")
-        AgentForegroundService.stop(getApplication())
+        snapshotCurrentForegroundSession()
+        publishActiveChatTabs()
+        updateForegroundServiceState()
     }
 
     fun sendQueuedMessageNow(id: String) {
@@ -1157,28 +1401,267 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startFreshChat() {
-        if (_uiState.value.isStreaming || activePromptJob?.isActive == true) {
-            cancelActiveTurnInternal()
+    private fun deriveSessionTitle(messages: List<ChatMessageUi>, savedTitle: String? = null): String {
+        val firstUser = messages.firstOrNull { it.role == MessageRole.USER && it.text.isNotBlank() }?.text
+            ?.trim()
+            ?.replace(Regex("\\s+"), " ")
+        if (!firstUser.isNullOrBlank()) {
+            return if (firstUser.length > 48) firstUser.take(45).trimEnd() + "…" else firstUser
+        }
+        if (!savedTitle.isNullOrBlank()) return savedTitle
+        return "New chat"
+    }
+
+    private fun snapshotCurrentForegroundSession() {
+        val state = _uiState.value
+        val sid = state.sessionId ?: return
+        val shouldStore = state.messages.isNotEmpty() || state.isStreaming || liveSessions.containsKey(sid)
+        if (!shouldStore) return
+        val existing = liveSessions[sid]
+        val savedTitle = state.savedSessions.firstOrNull { it.id == sid }?.title ?: existing?.title
+        liveSessions[sid] = LiveChatSession(
+            sessionId = sid,
+            title = deriveSessionTitle(state.messages, savedTitle),
+            workspaceCwd = state.workspaceCwd,
+            messages = state.messages,
+            queuedMessages = state.queuedMessages,
+            activeSubagents = state.activeSubagents,
+            configOptions = state.configOptions,
+            isStreaming = state.isStreaming,
+            usedTokens = state.usedTokens,
+            maxTokens = state.maxTokens,
+            activeAgentMessageId = activeAgentMessageId,
+            activeUserMessageId = activeUserMessageId,
+            acceptingStreamUpdates = acceptingStreamUpdates,
+            turnGeneration = turnGeneration,
+            promptJob = activePromptJob,
+            hasUnreadUpdate = false,
+            updatedAtMs = System.currentTimeMillis()
+        )
+    }
+
+    private fun publishActiveChatTabs() {
+        val currentSid = _uiState.value.sessionId
+        val tabs = liveSessions.values
+            .sortedByDescending { it.updatedAtMs }
+            .map { live ->
+                val isCurrent = live.sessionId == currentSid
+                val displayState = if (isCurrent) _uiState.value else null
+                val runningTools = displayState?.runningTasks?.size
+                    ?: live.messages.sumOf { m ->
+                        m.toolCalls.count { it.status.lowercase() !in terminalTaskStatuses }
+                    }
+                val runningSubagents = displayState?.activeSubagents?.count {
+                    it.status.lowercase() !in terminalTaskStatuses
+                } ?: live.activeSubagents.count {
+                    it.status.lowercase() !in terminalTaskStatuses
+                }
+                ActiveChatTabUi(
+                    sessionId = live.sessionId,
+                    title = if (displayState != null) {
+                        deriveSessionTitle(displayState.messages, live.title)
+                    } else {
+                        live.title
+                    },
+                    workspaceCwd = displayState?.workspaceCwd ?: live.workspaceCwd,
+                    isStreaming = displayState?.isStreaming ?: live.isStreaming,
+                    runningTaskCount = runningTools + runningSubagents,
+                    hasUnreadUpdate = if (isCurrent) false else live.hasUnreadUpdate,
+                    isCurrent = isCurrent
+                )
+            }
+        _uiState.update { it.copy(activeChatTabs = tabs) }
+    }
+
+    private fun updateForegroundServiceState() {
+        val anyRunning = _uiState.value.isStreaming || liveSessions.values.any { it.isStreaming }
+        if (anyRunning) {
+            AgentForegroundService.start(getApplication(), "Running task…")
         } else {
-            acceptingStreamUpdates = false
-            turnGeneration++
-            activePromptJob?.cancel()
-            activePromptJob = null
             AgentForegroundService.stop(getApplication())
         }
+    }
+
+    private fun clearAllLiveSessions(sendCancel: Boolean = false) {
+        liveSessions.values.forEach { live ->
+            live.promptJob?.cancel()
+            if (sendCancel && live.isStreaming) {
+                acpNotify(
+                    method = "session/cancel",
+                    params = buildJsonObject { put("sessionId", live.sessionId) }
+                )
+            }
+        }
+        liveSessions.clear()
+        _uiState.update { it.copy(activeChatTabs = emptyList()) }
+    }
+
+    private fun finalizeBackgroundSession(
+        sessionId: String,
+        expectedGen: Long,
+        targetAgentId: String,
+        errorText: String? = null
+    ) {
+        val existing = liveSessions[sessionId] ?: return
+        if (existing.turnGeneration != expectedGen) return
+        val finalTaskStatus = if (errorText == null) "completed" else "failed"
+        val updatedMessages = existing.messages.map { msg ->
+            val settledTools = msg.toolCalls.map { tool ->
+                if (tool.status.lowercase() !in terminalTaskStatuses) {
+                    tool.copy(status = finalTaskStatus)
+                } else {
+                    tool
+                }
+            }
+            when {
+                msg.id == targetAgentId && errorText != null -> msg.copy(
+                    text = (msg.text + "\n\n**Error:** $errorText").trim(),
+                    isStreaming = false,
+                    toolCalls = settledTools
+                )
+                msg.id == targetAgentId || msg.isStreaming || settledTools != msg.toolCalls -> msg.copy(
+                    isStreaming = false,
+                    toolCalls = settledTools
+                )
+                else -> msg
+            }
+        }
+        val updatedSubagents = existing.activeSubagents.map { agent ->
+            if (agent.status.lowercase() !in terminalTaskStatuses) {
+                agent.copy(status = finalTaskStatus)
+            } else {
+                agent
+            }
+        }
+        liveSessions[sessionId] = existing.copy(
+            messages = updatedMessages,
+            activeSubagents = updatedSubagents,
+            isStreaming = false,
+            activeAgentMessageId = null,
+            acceptingStreamUpdates = false,
+            promptJob = null,
+            hasUnreadUpdate = true,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        publishActiveChatTabs()
+        updateForegroundServiceState()
+    }
+
+    fun switchToLiveSession(sessionId: String) {
+        if (sessionId == _uiState.value.sessionId) return
+        snapshotCurrentForegroundSession()
+        val target = liveSessions[sessionId] ?: return
+        val clearedTarget = target.copy(hasUnreadUpdate = false)
+        liveSessions[sessionId] = clearedTarget
+
+        sessionLoadJob?.cancel()
+        loadingSessionId = null
+        activePromptJob = clearedTarget.promptJob
+        activeAgentMessageId = clearedTarget.activeAgentMessageId
+        activeUserMessageId = clearedTarget.activeUserMessageId
+        acceptingStreamUpdates = clearedTarget.acceptingStreamUpdates
+        turnGeneration = clearedTarget.turnGeneration
+        btwJob?.cancel()
+        btwJob = null
+        btwSessionId = null
+        activeBtwAgentMessageId = null
+
+        _uiState.update { state ->
+            state.copy(
+                sessionId = clearedTarget.sessionId,
+                workspaceCwd = clearedTarget.workspaceCwd.ifBlank { state.workspaceCwd },
+                messages = clearedTarget.messages,
+                queuedMessages = clearedTarget.queuedMessages,
+                activeSubagents = clearedTarget.activeSubagents,
+                configOptions = clearedTarget.configOptions.ifEmpty { state.configOptions },
+                isStreaming = clearedTarget.isStreaming,
+                btwIsStreaming = false,
+                usedTokens = clearedTarget.usedTokens,
+                maxTokens = clearedTarget.maxTokens,
+                statusBanner = null
+            )
+        }
+        publishActiveChatTabs()
+    }
+
+    fun closeLiveSession(sessionId: String) {
+        if (sessionId == _uiState.value.sessionId) {
+            if (_uiState.value.isStreaming || activePromptJob?.isActive == true) {
+                cancelActiveTurnInternal()
+            }
+            liveSessions.remove(sessionId)
+            val fallback = liveSessions.values.maxByOrNull { it.updatedAtMs }
+            if (fallback != null) {
+                switchToLiveSession(fallback.sessionId)
+            } else {
+                activePromptJob = null
+                activeAgentMessageId = null
+                activeUserMessageId = null
+                acceptingStreamUpdates = false
+                btwJob?.cancel()
+                btwJob = null
+                btwSessionId = null
+                activeBtwAgentMessageId = null
+                _uiState.update {
+                    it.copy(
+                        sessionId = null,
+                        messages = emptyList(),
+                        queuedMessages = emptyList(),
+                        activeSubagents = emptyList(),
+                        isStreaming = false,
+                        btwIsStreaming = false,
+                        usedTokens = 0,
+                        statusBanner = null
+                    )
+                }
+                publishActiveChatTabs()
+                updateForegroundServiceState()
+                viewModelScope.launch {
+                    runCatching { createNewSession() }
+                }
+            }
+        } else {
+            val removed = liveSessions.remove(sessionId)
+            if (removed != null) {
+                removed.promptJob?.cancel()
+                if (removed.isStreaming) {
+                    acpNotify(
+                        method = "session/cancel",
+                        params = buildJsonObject { put("sessionId", sessionId) }
+                    )
+                }
+            }
+            publishActiveChatTabs()
+            updateForegroundServiceState()
+        }
+    }
+
+    fun startFreshChat() {
+        snapshotCurrentForegroundSession()
+        sessionLoadJob?.cancel()
+        loadingSessionId = null
+        activePromptJob = null
+        acceptingStreamUpdates = false
+        turnGeneration = 0L
         activeAgentMessageId = null
         activeUserMessageId = null
+        btwJob?.cancel()
+        btwJob = null
+        btwSessionId = null
+        activeBtwAgentMessageId = null
         _uiState.update {
             it.copy(
+                sessionId = null,
                 messages = emptyList(),
                 queuedMessages = emptyList(),
                 activeSubagents = emptyList(),
                 isStreaming = false,
+                btwIsStreaming = false,
                 usedTokens = 0,
                 statusBanner = null
             )
         }
+        publishActiveChatTabs()
         viewModelScope.launch {
             runCatching { createNewSession() }
         }
@@ -1273,29 +1756,40 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadSavedSession(sessionId: String) {
+        if (sessionId == _uiState.value.sessionId) return
+        if (liveSessions.containsKey(sessionId)) {
+            switchToLiveSession(sessionId)
+            return
+        }
         val cwd = _uiState.value.savedSessions
             .firstOrNull { it.id == sessionId }
             ?.cwd
             ?.takeIf { it.isNotBlank() }
             ?: _uiState.value.workspaceCwd
-        turnGeneration++
+        snapshotCurrentForegroundSession()
+        turnGeneration = 0L
         acceptingStreamUpdates = false
         sessionLoadJob?.cancel()
-        activePromptJob?.cancel()
         activePromptJob = null
         activeAgentMessageId = null
         activeUserMessageId = null
+        btwJob?.cancel()
+        btwJob = null
+        btwSessionId = null
+        activeBtwAgentMessageId = null
         loadingSessionId = sessionId
-        AgentForegroundService.stop(getApplication())
         _uiState.update {
             it.copy(
+                sessionId = null,
                 messages = emptyList(),
                 queuedMessages = emptyList(),
                 activeSubagents = emptyList(),
                 isStreaming = false,
+                btwIsStreaming = false,
                 statusBanner = null
             )
         }
+        publishActiveChatTabs()
         sessionLoadJob = viewModelScope.launch {
             try {
                 runCatching {
@@ -1345,6 +1839,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     refreshQuota()
                     refreshOrchestratorConfig()
+                    snapshotCurrentForegroundSession()
+                    publishActiveChatTabs()
                 }.onFailure { err ->
                     activeAgentMessageId = null
                     activeUserMessageId = null
@@ -1684,40 +2180,68 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         targetCwd: String,
         targetExtraDirs: List<String>
     ) {
-        acceptingStreamUpdates = false
-        turnGeneration++
+        val extraDirsChanged = targetExtraDirs != _uiState.value.extraDirs
+        val canKeepEngineAlive = isStandaloneActive() &&
+            _uiState.value.connectionState == BridgeConnectionState.CONNECTED &&
+            !extraDirsChanged
+
         sessionLoadJob?.cancel()
-        activePromptJob?.cancel()
-        activePromptJob = null
-        val prevSessionId = _uiState.value.sessionId
-        if (prevSessionId != null && _uiState.value.isStreaming) {
-            acpNotify(
-                method = "session/cancel",
-                params = buildJsonObject { put("sessionId", prevSessionId) }
-            )
-        }
-        AgentForegroundService.stop(getApplication())
-        activeAgentMessageId = null
-        activeUserMessageId = null
-        _uiState.update {
-            it.copy(
-                workspaceCwd = targetCwd,
-                extraDirs = targetExtraDirs,
-                sessionId = null,
-                messages = emptyList(),
-                activeSubagents = emptyList(),
-                queuedMessages = emptyList(),
-                isStreaming = false,
-                usedTokens = 0,
-                diffFiles = emptyList(),
-                statusBanner = null
-            )
-        }
-        if (isStandaloneActive()) {
-            localAcpClient.start(targetCwd, targetExtraDirs)
-        } else {
+        loadingSessionId = null
+        btwJob?.cancel()
+        btwJob = null
+        btwSessionId = null
+        activeBtwAgentMessageId = null
+
+        if (canKeepEngineAlive || !isStandaloneActive()) {
+            snapshotCurrentForegroundSession()
+            activePromptJob = null
+            acceptingStreamUpdates = false
+            turnGeneration = 0L
+            activeAgentMessageId = null
+            activeUserMessageId = null
+            _uiState.update {
+                it.copy(
+                    workspaceCwd = targetCwd,
+                    extraDirs = targetExtraDirs,
+                    sessionId = null,
+                    messages = emptyList(),
+                    activeSubagents = emptyList(),
+                    queuedMessages = emptyList(),
+                    isStreaming = false,
+                    btwIsStreaming = false,
+                    usedTokens = 0,
+                    diffFiles = emptyList(),
+                    statusBanner = null
+                )
+            }
+            publishActiveChatTabs()
             runCatching { createNewSession(cwdOverride = targetCwd) }
             refreshSessions()
+        } else {
+            acceptingStreamUpdates = false
+            turnGeneration++
+            activePromptJob?.cancel()
+            activePromptJob = null
+            clearAllLiveSessions(sendCancel = true)
+            AgentForegroundService.stop(getApplication())
+            activeAgentMessageId = null
+            activeUserMessageId = null
+            _uiState.update {
+                it.copy(
+                    workspaceCwd = targetCwd,
+                    extraDirs = targetExtraDirs,
+                    sessionId = null,
+                    messages = emptyList(),
+                    activeSubagents = emptyList(),
+                    queuedMessages = emptyList(),
+                    isStreaming = false,
+                    btwIsStreaming = false,
+                    usedTokens = 0,
+                    diffFiles = emptyList(),
+                    statusBanner = null
+                )
+            }
+            localAcpClient.start(targetCwd, targetExtraDirs)
         }
     }
 
@@ -2300,9 +2824,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleSessionUpdate(event: AcpSessionEvent) {
         if (btwSessionId != null && event.sessionId == btwSessionId) {
             if (event is AcpSessionEvent.AgentMessageChunk) {
+                val targetId = activeBtwAgentMessageId
                 _uiState.update { state ->
-                    val current = state.btwSideNote ?: return@update state
-                    state.copy(btwSideNote = current.copy(answer = current.answer + event.text))
+                    val idx = if (targetId != null) {
+                        state.btwMessages.indexOfFirst { it.id == targetId }
+                    } else {
+                        state.btwMessages.indexOfLast { it.role == MessageRole.AGENT }
+                    }
+                    if (idx < 0) return@update state
+                    val updated = state.btwMessages.toMutableList()
+                    val current = updated[idx]
+                    updated[idx] = current.copy(text = current.text + event.text)
+                    state.copy(btwMessages = updated)
                 }
             }
             return
@@ -2310,6 +2843,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val currentSessionId = _uiState.value.sessionId
         val expectedSessionId = loadingSessionId ?: currentSessionId
         if (!expectedSessionId.isNullOrBlank() && event.sessionId.isNotBlank() && event.sessionId != expectedSessionId) {
+            if (liveSessions.containsKey(event.sessionId)) {
+                applyBackgroundSessionUpdate(event.sessionId, event)
+            }
             return
         }
         when (event) {
@@ -2454,6 +2990,133 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun applyBackgroundSessionUpdate(sid: String, event: AcpSessionEvent) {
+        val existing = liveSessions[sid] ?: return
+        var shouldPublish = false
+        val updated: LiveChatSession = when (event) {
+            is AcpSessionEvent.AgentMessageChunk -> {
+                if (!existing.acceptingStreamUpdates) return
+                val targetId = existing.activeAgentMessageId
+                val (msgs, agentId) = if (targetId == null) {
+                    val created = ChatMessageUi(role = MessageRole.AGENT, text = event.text, isStreaming = true)
+                    shouldPublish = true
+                    (existing.messages + created) to created.id
+                } else {
+                    existing.messages.map { m ->
+                        if (m.id == targetId) m.copy(text = m.text + event.text, isStreaming = true) else m
+                    } to targetId
+                }
+                existing.copy(
+                    messages = msgs,
+                    activeAgentMessageId = agentId,
+                    isStreaming = true,
+                    hasUnreadUpdate = true,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
+            is AcpSessionEvent.AgentThoughtChunk -> {
+                if (!existing.acceptingStreamUpdates) return
+                val targetId = existing.activeAgentMessageId
+                val (msgs, agentId) = if (targetId == null) {
+                    val created = ChatMessageUi(role = MessageRole.AGENT, thinking = event.text, isStreaming = true)
+                    (existing.messages + created) to created.id
+                } else {
+                    existing.messages.map { m ->
+                        if (m.id == targetId) m.copy(thinking = m.thinking + event.text, isStreaming = true) else m
+                    } to targetId
+                }
+                existing.copy(messages = msgs, activeAgentMessageId = agentId, isStreaming = true)
+            }
+            is AcpSessionEvent.ToolCallEvent -> {
+                if (!existing.acceptingStreamUpdates) return
+                shouldPublish = true
+                val newTool = ToolCallUi(
+                    toolCallId = event.toolCallId,
+                    title = event.title,
+                    kind = event.kind,
+                    status = event.status,
+                    textOutput = event.textOutput,
+                    diffPath = event.diffPath,
+                    diffOld = event.diffOld,
+                    diffNew = event.diffNew,
+                    imageBase64 = event.imageBase64
+                )
+                val targetId = existing.activeAgentMessageId
+                val (msgs, agentId) = if (targetId == null) {
+                    val created = ChatMessageUi(role = MessageRole.AGENT, toolCalls = listOf(newTool), isStreaming = true)
+                    (existing.messages + created) to created.id
+                } else {
+                    existing.messages.map { m ->
+                        if (m.id != targetId) m
+                        else {
+                            val list = m.toolCalls.toMutableList()
+                            val idx = list.indexOfFirst { it.toolCallId == event.toolCallId }
+                            if (idx >= 0) {
+                                val prev = list[idx]
+                                list[idx] = newTool.copy(
+                                    title = newTool.title.ifBlank { prev.title },
+                                    textOutput = newTool.textOutput.ifBlank { prev.textOutput },
+                                    imageBase64 = newTool.imageBase64 ?: prev.imageBase64,
+                                    diffPath = newTool.diffPath ?: prev.diffPath,
+                                    diffOld = newTool.diffOld ?: prev.diffOld,
+                                    diffNew = newTool.diffNew ?: prev.diffNew
+                                )
+                            } else {
+                                list.add(newTool)
+                            }
+                            m.copy(toolCalls = list, isStreaming = true)
+                        }
+                    } to targetId
+                }
+                existing.copy(
+                    messages = msgs,
+                    activeAgentMessageId = agentId,
+                    isStreaming = true,
+                    hasUnreadUpdate = true,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
+            is AcpSessionEvent.PlanUpdate -> {
+                if (!existing.acceptingStreamUpdates) return
+                val targetId = existing.activeAgentMessageId ?: return
+                val msgs = existing.messages.map { m ->
+                    if (m.id == targetId) m.copy(planSteps = event.entries, isStreaming = true) else m
+                }
+                existing.copy(messages = msgs, isStreaming = true)
+            }
+            is AcpSessionEvent.SubagentUpdate -> {
+                shouldPublish = true
+                val merged = existing.activeSubagents.toMutableList()
+                event.subagents.forEach { incoming ->
+                    val isTerminal = incoming.status.lowercase() in terminalTaskStatuses
+                    if (!existing.acceptingStreamUpdates && !isTerminal) return@forEach
+                    val idx = merged.indexOfFirst { it.id == incoming.id }
+                    if (idx >= 0) {
+                        val prev = merged[idx]
+                        merged[idx] = prev.copy(
+                            name = incoming.name.ifBlank { prev.name },
+                            role = incoming.role.ifBlank { prev.role },
+                            status = incoming.status.ifBlank { prev.status }
+                        )
+                    } else if (existing.acceptingStreamUpdates) {
+                        merged.add(incoming)
+                    }
+                }
+                existing.copy(activeSubagents = merged)
+            }
+            is AcpSessionEvent.ModeUpdate -> existing.copy(
+                configOptions = existing.configOptions.map { opt ->
+                    if (opt.category == "mode" || opt.id == "mode") opt.copy(currentValue = event.modeId) else opt
+                }
+            )
+            is AcpSessionEvent.ConfigOptionsUpdate -> existing.copy(configOptions = event.configOptions)
+            is AcpSessionEvent.UsageUpdate -> existing.copy(usedTokens = event.usedTokens, maxTokens = event.maxTokens)
+            else -> return
+        }
+        liveSessions[sid] = updated
+        if (shouldPublish) publishActiveChatTabs()
+    }
+
     private fun updateActiveAgentMessage(transform: (ChatMessageUi) -> ChatMessageUi) {
         val existingId = activeAgentMessageId
         if (existingId == null) {
@@ -2544,25 +3207,30 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         activePromptJob = null
         val nextQueued = _uiState.value.queuedMessages.firstOrNull()
         settleTurnState(finalTaskStatus = "completed", popNextQueued = nextQueued != null)
+        snapshotCurrentForegroundSession()
+        publishActiveChatTabs()
         refreshDiff()
         refreshQuota()
         if (nextQueued != null) {
             sendPrompt(overridePrompt = nextQueued.text, overrideAttachments = nextQueued.attachments)
         } else {
-            AgentForegroundService.stop(getApplication())
+            updateForegroundServiceState()
         }
     }
 
     private fun appendAgentError(errorText: String) {
         acceptingStreamUpdates = false
         activePromptJob = null
-        AgentForegroundService.stop(getApplication())
         settleTurnState(finalTaskStatus = "failed", errorText = errorText)
+        snapshotCurrentForegroundSession()
+        publishActiveChatTabs()
+        updateForegroundServiceState()
     }
 
     override fun onCleared() {
         super.onCleared()
         btwJob?.cancel()
+        clearAllLiveSessions(sendCancel = false)
         AgentForegroundService.stop(getApplication())
         loginRunner.cancel()
         runCatching {

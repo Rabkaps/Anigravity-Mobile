@@ -74,6 +74,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
@@ -178,6 +179,10 @@ fun ChatScreen(
         viewModel.uiEffects.collect { effect ->
             when (effect) {
                 ChatViewModel.UiEffect.OpenSessionsDrawer -> drawerState.open()
+                is ChatViewModel.UiEffect.OpenRightDrawer -> {
+                    viewModel.selectRightDrawerTab(effect.tab)
+                    tasksDrawerState.open()
+                }
                 ChatViewModel.UiEffect.LaunchVoiceInput -> Unit
             }
         }
@@ -225,7 +230,13 @@ fun ChatScreen(
                             scope.launch { tasksDrawerState.close() }
                             viewModel.openSheet(ActiveSheet.DIFF)
                         },
-                        onClose = { scope.launch { tasksDrawerState.close() } }
+                        onClose = { scope.launch { tasksDrawerState.close() } },
+                        onSelectTab = viewModel::selectRightDrawerTab,
+                        onBtwInputChange = viewModel::updateBtwInputText,
+                        onSendBtw = viewModel::sendBtwMessage,
+                        onStopBtw = viewModel::stopBtwTurn,
+                        onClearBtw = viewModel::clearBtwChat,
+                        onFileLinkClick = { previewFileRef = it }
                     )
                 }
             }
@@ -256,7 +267,11 @@ fun ChatScreen(
                 onSelectNoProject = viewModel::selectNoProject,
                 onSaveProject = viewModel::saveProject,
                 onDeleteProject = viewModel::deleteProject,
-                onPickSystemFolder = onPickSystemFolder
+                onPickSystemFolder = onPickSystemFolder,
+                currentSessionId = state.sessionId,
+                activeChatTabs = state.activeChatTabs,
+                onSwitchLiveSession = viewModel::switchToLiveSession,
+                onCloseLiveSession = viewModel::closeLiveSession
             )
         }
     ) {
@@ -303,6 +318,15 @@ fun ChatScreen(
                             label = { Text("Shell") }
                         )
                         NavigationRailItem(
+                            selected = tasksDrawerState.isOpen && state.rightDrawerTab == RightDrawerTab.BTW,
+                            onClick = {
+                                viewModel.selectRightDrawerTab(RightDrawerTab.BTW)
+                                scope.launch { tasksDrawerState.open() }
+                            },
+                            icon = { Icon(Icons.Rounded.Forum, contentDescription = "BTW side chat") },
+                            label = { Text("BTW") }
+                        )
+                        NavigationRailItem(
                             selected = state.activeSheet == ActiveSheet.SETTINGS,
                             onClick = { viewModel.openSheet(ActiveSheet.SETTINGS) },
                             icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
@@ -323,6 +347,11 @@ fun ChatScreen(
                                 scope.launch { drawerState.open() }
                             },
                             onOpenTasksDrawer = {
+                                viewModel.selectRightDrawerTab(RightDrawerTab.TASKS)
+                                scope.launch { tasksDrawerState.open() }
+                            },
+                            onOpenBtwDrawer = {
+                                viewModel.selectRightDrawerTab(RightDrawerTab.BTW)
                                 scope.launch { tasksDrawerState.open() }
                             },
                             onOpenModeSheet = { viewModel.openSheet(ActiveSheet.MODE_MODEL) },
@@ -426,20 +455,6 @@ fun ChatScreen(
                             )
                         }
 
-                        AnimatedVisibility(
-                            visible = state.btwSideNote != null,
-                            enter = fadeIn() + expandVertically(M3ExpressiveMotion.adaptiveSpatialFast()),
-                            exit = fadeOut() + shrinkVertically(M3ExpressiveMotion.adaptiveSpatialFast())
-                        ) {
-                            state.btwSideNote?.let { note ->
-                                BtwSideNoteCard(
-                                    note = note,
-                                    onDismiss = viewModel::dismissBtwSideNote,
-                                    onFileLinkClick = { previewFileRef = it }
-                                )
-                            }
-                        }
-
                         FloatingComposerSection(
                             state = state,
                             onTextChange = viewModel::updateComposerText,
@@ -456,7 +471,10 @@ fun ChatScreen(
                             onOpenDiffSheet = { viewModel.openSheet(ActiveSheet.DIFF) },
                             onOpenArtifactSheet = { viewModel.openSheet(ActiveSheet.ARTIFACT) },
                             onOpenTerminal = viewModel::openTerminalSheet,
-                            onOpenTasksDrawer = { scope.launch { tasksDrawerState.open() } }
+                            onOpenTasksDrawer = {
+                                viewModel.selectRightDrawerTab(RightDrawerTab.TASKS)
+                                scope.launch { tasksDrawerState.open() }
+                            }
                         )
                     }
                 }
@@ -628,6 +646,7 @@ internal fun ExpressiveTopBar(
     showMenuButton: Boolean,
     onOpenDrawer: () -> Unit,
     onOpenTasksDrawer: () -> Unit = {},
+    onOpenBtwDrawer: () -> Unit = {},
     onOpenModeSheet: () -> Unit,
     onNewChat: () -> Unit = {}
 ) {
@@ -654,8 +673,26 @@ internal fun ExpressiveTopBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (showMenuButton) {
-                IconButton(onClick = onOpenDrawer, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Rounded.Menu, contentDescription = "Open drawer")
+                Box {
+                    IconButton(onClick = onOpenDrawer, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.Menu, contentDescription = "Open drawer")
+                    }
+                    if (state.backgroundStreamingCount > 0 || state.backgroundUnreadCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 8.dp, end = 8.dp)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (state.backgroundStreamingCount > 0) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiary
+                                    }
+                                )
+                        )
+                    }
                 }
             } else {
                 Spacer(Modifier.size(48.dp))
@@ -728,6 +765,36 @@ internal fun ExpressiveTopBar(
                             .size(8.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary)
+                    )
+                }
+            }
+
+            Box {
+                IconButton(onClick = onOpenBtwDrawer, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Forum,
+                        contentDescription = "BTW side chat",
+                        tint = if (state.btwIsStreaming) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                }
+                if (state.btwIsStreaming || state.btwMessages.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 8.dp, end = 8.dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (state.btwIsStreaming) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.tertiary
+                                }
+                            )
                     )
                 }
             }
@@ -835,128 +902,7 @@ private fun BrowserUrlBanner(
     }
 }
 
-@Composable
-private fun BtwSideNoteCard(
-    note: BtwSideNoteUi,
-    onDismiss: () -> Unit,
-    onFileLinkClick: ((FilePathReference) -> Unit)? = null
-) {
-    val clipboard = LocalClipboardManager.current
-    var copied by remember { mutableStateOf(false) }
 
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1500)
-            copied = false
-        }
-    }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        shape = M3ExpressiveShape.Large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-        )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    shape = M3ExpressiveShape.Full,
-                    color = MaterialTheme.colorScheme.primaryContainer
-                ) {
-                    Text(
-                        text = "/btw",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-                Text(
-                    text = note.question,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (note.answer.isNotBlank()) {
-                    IconButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(note.answer))
-                            copied = true
-                        },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                            contentDescription = "Copy side note",
-                            modifier = Modifier.size(16.dp),
-                            tint = if (copied) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Dismiss side note",
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-            if (note.isLoading && note.answer.isBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ExpressiveLoadingIndicator()
-                    Text(
-                        text = "Answering side question…",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            if (note.answer.isNotBlank()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 280.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(top = 4.dp)
-                ) {
-                    MarkdownText(
-                        markdown = note.answer,
-                        onFileLinkClick = onFileLinkClick
-                    )
-                }
-            }
-            if (!note.error.isNullOrBlank()) {
-                Text(
-                    text = note.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-        }
-    }
-}
 
 @Composable
 internal fun EmptyChatHero(

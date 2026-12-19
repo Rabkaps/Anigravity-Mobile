@@ -89,11 +89,27 @@ enum class ActiveSheet {
     SETTINGS
 }
 
-data class BtwSideNoteUi(
-    val question: String,
-    val answer: String = "",
-    val isLoading: Boolean = true,
+enum class RightDrawerTab {
+    TASKS,
+    BTW
+}
+
+data class BtwMessageUi(
+    val id: String = UUID.randomUUID().toString(),
+    val role: MessageRole,
+    val text: String = "",
+    val isStreaming: Boolean = false,
     val error: String? = null
+)
+
+data class ActiveChatTabUi(
+    val sessionId: String,
+    val title: String,
+    val workspaceCwd: String = "",
+    val isStreaming: Boolean = false,
+    val runningTaskCount: Int = 0,
+    val hasUnreadUpdate: Boolean = false,
+    val isCurrent: Boolean = false
 )
 
 data class OrchestratorConfig(
@@ -276,7 +292,11 @@ data class ChatUiState(
     val globalRulesText: String = "",
     val workspaceRulesText: String = "",
     val discoveredSkills: List<SkillItemInfo> = emptyList(),
-    val btwSideNote: BtwSideNoteUi? = null,
+    val btwMessages: List<BtwMessageUi> = emptyList(),
+    val btwInputText: String = "",
+    val btwIsStreaming: Boolean = false,
+    val rightDrawerTab: RightDrawerTab = RightDrawerTab.TASKS,
+    val activeChatTabs: List<ActiveChatTabUi> = emptyList(),
     val availableModelIds: List<String> = emptyList(),
     val orchestratorConfig: OrchestratorConfig = OrchestratorConfig()
 ) {
@@ -353,6 +373,12 @@ data class ChatUiState(
 
     val currentElicitation: AcpElicitationRequest?
         get() = elicitationQueue.firstOrNull()
+
+    val backgroundStreamingCount: Int
+        get() = activeChatTabs.count { !it.isCurrent && it.isStreaming }
+
+    val backgroundUnreadCount: Int
+        get() = activeChatTabs.count { !it.isCurrent && it.hasUnreadUpdate }
 
     val runningTasks: List<ToolCallUi>
         get() = messages.flatMap { it.toolCalls }.filter {
