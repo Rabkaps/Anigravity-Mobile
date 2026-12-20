@@ -125,6 +125,73 @@ fun SessionsDrawerContent(
     onSwitchLiveSession: (String) -> Unit = {},
     onCloseLiveSession: (String) -> Unit = {}
 ) {
+    ModalDrawerSheet(
+        modifier = Modifier.width(312.dp),
+        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        SessionsSidebarBody(
+            workspaceCwd = workspaceCwd,
+            engineHomePath = engineHomePath,
+            profiles = profiles,
+            activeProfileId = activeProfileId,
+            sessions = sessions,
+            onNewChat = onNewChat,
+            onForkChat = onForkChat,
+            onSelectProfile = onSelectProfile,
+            onChangeWorkspace = onChangeWorkspace,
+            onLoadSession = onLoadSession,
+            onOpenSheet = onOpenSheet,
+            onOpenTerminal = onOpenTerminal,
+            onCloseDrawer = onCloseDrawer,
+            isSignedIn = isSignedIn,
+            onLogout = onLogout,
+            projects = projects,
+            activeProjectId = activeProjectId,
+            onSelectProject = onSelectProject,
+            onSelectNoProject = onSelectNoProject,
+            onSaveProject = onSaveProject,
+            onDeleteProject = onDeleteProject,
+            onPickSystemFolder = onPickSystemFolder,
+            currentSessionId = currentSessionId,
+            activeChatTabs = activeChatTabs,
+            onSwitchLiveSession = onSwitchLiveSession,
+            onCloseLiveSession = onCloseLiveSession,
+            showCloseButton = true
+        )
+    }
+}
+
+@Composable
+fun SessionsSidebarBody(
+    workspaceCwd: String,
+    engineHomePath: String = "",
+    profiles: List<ConnectionProfile>,
+    activeProfileId: String?,
+    sessions: List<SessionSummary>,
+    onNewChat: () -> Unit,
+    onForkChat: () -> Unit,
+    onSelectProfile: (String) -> Unit,
+    onChangeWorkspace: (String) -> Unit,
+    onLoadSession: (String) -> Unit,
+    onOpenSheet: (ActiveSheet) -> Unit,
+    onOpenTerminal: () -> Unit,
+    onCloseDrawer: () -> Unit,
+    isSignedIn: Boolean = false,
+    onLogout: () -> Unit = {},
+    projects: List<LocalProject> = emptyList(),
+    activeProjectId: String? = null,
+    onSelectProject: (String) -> Unit = {},
+    onSelectNoProject: () -> Unit = {},
+    onSaveProject: (name: String, rootDir: String, extraDirs: List<String>, existingId: String?) -> Unit = { _, _, _, _ -> },
+    onDeleteProject: (String) -> Unit = {},
+    onPickSystemFolder: ((String) -> Unit) -> Unit = {},
+    currentSessionId: String? = null,
+    activeChatTabs: List<ActiveChatTabUi> = emptyList(),
+    onSwitchLiveSession: (String) -> Unit = {},
+    onCloseLiveSession: (String) -> Unit = {},
+    showCloseButton: Boolean = true,
+    modifier: Modifier = Modifier
+) {
     var workspaceExpanded by remember { mutableStateOf(false) }
     var cwdInput by remember(workspaceCwd) { mutableStateOf(workspaceCwd) }
     var showProjectForm by remember { mutableStateOf(false) }
@@ -149,15 +216,11 @@ fun SessionsDrawerContent(
         }
     }
 
-    ModalDrawerSheet(
-        modifier = Modifier.width(312.dp),
-        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxHeight()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
-        ) {
             // Top Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -179,8 +242,10 @@ fun SessionsDrawerContent(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                IconButton(onClick = onCloseDrawer, modifier = Modifier.size(44.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close drawer")
+                if (showCloseButton) {
+                    IconButton(onClick = onCloseDrawer, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close drawer")
+                    }
                 }
             }
 
@@ -875,7 +940,6 @@ fun SessionsDrawerContent(
                     shape = M3ExpressiveShape.Full
                 )
             }
-        }
     }
 
     pendingDeleteProject?.let { project ->

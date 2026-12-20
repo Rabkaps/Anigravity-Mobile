@@ -33,21 +33,39 @@ fun ArtifactReviewSheet(
     onDismiss: () -> Unit,
     onFileLinkClick: ((FilePathReference) -> Unit)? = null
 ) {
-    val active = artifacts.firstOrNull { it.id == selectedArtifactId } ?: artifacts.lastOrNull()
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         shape = M3ExpressiveShape.ExtraLarge,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
-        Column(
+        ArtifactReviewContent(
+            artifacts = artifacts,
+            selectedArtifactId = selectedArtifactId,
+            onDecision = onDecision,
+            onFileLinkClick = onFileLinkClick,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 280.dp, max = 660.dp)
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
+                .padding(bottom = 26.dp)
+        )
+    }
+}
+
+@Composable
+fun ArtifactReviewContent(
+    artifacts: List<ArtifactUi>,
+    selectedArtifactId: String?,
+    onDecision: (artifactId: String, approved: Boolean) -> Unit,
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val active = artifacts.firstOrNull { it.id == selectedArtifactId } ?: artifacts.lastOrNull()
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
             Text(
                 text = active?.title ?: "Artifact Review (/artifact)",
                 style = MaterialTheme.typography.titleLarge
@@ -107,6 +125,5 @@ fun ArtifactReviewSheet(
                     }
                 }
             }
-        }
     }
 }

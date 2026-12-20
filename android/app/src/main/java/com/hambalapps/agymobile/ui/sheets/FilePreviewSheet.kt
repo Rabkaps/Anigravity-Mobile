@@ -72,6 +72,30 @@ fun FilePreviewSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        FilePreviewContent(
+            fileRef = fileRef,
+            workspaceCwd = workspaceCwd,
+            engineHome = engineHome,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 24.dp)
+        )
+    }
+}
+
+@Composable
+fun FilePreviewContent(
+    fileRef: FilePathReference,
+    workspaceCwd: String,
+    engineHome: String,
+    modifier: Modifier = Modifier
+) {
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
 
@@ -137,18 +161,10 @@ fun FilePreviewSheet(
         shortenDisplayPath(fileRef.path, workspaceCwd, engineHome)
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -360,6 +376,5 @@ fun FilePreviewSheet(
                     }
                 }
             }
-        }
     }
 }

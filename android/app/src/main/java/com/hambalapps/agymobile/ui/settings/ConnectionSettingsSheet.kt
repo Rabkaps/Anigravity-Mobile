@@ -1,6 +1,7 @@
 package com.hambalapps.agymobile.ui.settings
 
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -37,10 +38,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.hambalapps.agymobile.data.engine.AgentForegroundService
 import com.hambalapps.agymobile.data.local.AppPreferences
 import com.hambalapps.agymobile.data.local.ConnectionProfile
 import com.hambalapps.agymobile.ui.components.ConnectedButtonGroup
 import com.hambalapps.agymobile.ui.components.ExpressiveLoadingIndicator
+import com.hambalapps.agymobile.ui.desktop.AdaptiveSheetContainer
 import com.hambalapps.agymobile.ui.theme.M3ExpressiveShape
 import java.util.UUID
 
@@ -67,10 +70,12 @@ fun ConnectionSettingsSheet(
     onToggleAmoled: (Boolean) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
     onSelectThemeMode: (String) -> Unit = {},
+    onSelectDesktopLayoutMode: (String) -> Unit = {},
     onToggleNotifyLiveStatus: (Boolean) -> Unit = {},
     onToggleNotifyPermissionAndInput: (Boolean) -> Unit = {},
     onToggleNotifyOnDone: (Boolean) -> Unit = {},
     onToggleNotifyOnlyInBackground: (Boolean) -> Unit = {},
+    isDesktop: Boolean = false,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -99,10 +104,10 @@ fun ConnectionSettingsSheet(
         defaultCwd = defaultCwd.ifBlank { "/storage/emulated/0" }
     )
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = M3ExpressiveShape.ExtraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    AdaptiveSheetContainer(
+        isDesktop = isDesktop,
+        onDismiss = onDismiss,
+        maxWidth = 720.dp
     ) {
         Column(
             modifier = Modifier
@@ -244,6 +249,21 @@ fun ConnectionSettingsSheet(
                         )
                     }
                     HorizontalDivider()
+                    val layoutKeys = listOf("auto", "desktop", "mobile")
+                    val layoutLabels = listOf("Auto", "Desktop", "Mobile")
+                    val currentLayout = preferences?.desktopLayoutMode ?: "auto"
+                    Text("Layout Mode", style = MaterialTheme.typography.titleMedium)
+                    ConnectedButtonGroup(
+                        options = layoutLabels,
+                        selectedIndex = layoutKeys.indexOf(currentLayout).coerceAtLeast(0),
+                        onSelect = { idx -> onSelectDesktopLayoutMode(layoutKeys[idx]) }
+                    )
+                    Text(
+                        text = "Auto switches to the 3-pane IDE workspace on Googlebooks, Samsung DeX, and wide windows.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    HorizontalDivider()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -299,7 +319,7 @@ fun ConnectionSettingsSheet(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Live Status Notification", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Show ongoing thinking, task progress, and Stop action",
+                                "Android 16 Live Updates with ongoing text status and Stop action",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -308,6 +328,15 @@ fun ConnectionSettingsSheet(
                             checked = preferences?.notifyLiveStatus ?: true,
                             onCheckedChange = onToggleNotifyLiveStatus
                         )
+                    }
+                    if (Build.VERSION.SDK_INT >= 36 && !AgentForegroundService.canPostPromotedNotifications(context)) {
+                        FilledTonalButton(
+                            onClick = { AgentForegroundService.openLiveUpdatesSettings(context) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = M3ExpressiveShape.Full
+                        ) {
+                            Text("Allow Live Updates in System Settings")
+                        }
                     }
                     HorizontalDivider()
                     Row(

@@ -113,6 +113,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -132,6 +138,11 @@ import com.hambalapps.agymobile.ui.components.AntigravityStarfieldBackground
 import com.hambalapps.agymobile.ui.components.BridgeConnectionState
 import com.hambalapps.agymobile.ui.components.ExpressiveLoadingIndicator
 import com.hambalapps.agymobile.ui.components.MorphingActionButton
+import com.hambalapps.agymobile.ui.desktop.DesktopInspectorTab
+import com.hambalapps.agymobile.ui.desktop.DesktopWorkspaceLayout
+import com.hambalapps.agymobile.ui.desktop.WindowLayoutTier
+import com.hambalapps.agymobile.ui.desktop.rememberDesktopEnvironmentInfo
+import com.hambalapps.agymobile.ui.desktop.resolveWindowLayoutTier
 import com.hambalapps.agymobile.ui.settings.ConnectionSettingsSheet
 import com.hambalapps.agymobile.ui.sheets.AgentsAndMcpSheet
 import com.hambalapps.agymobile.ui.sheets.ArtifactReviewSheet
@@ -168,6 +179,14 @@ fun ChatScreen(
     var previewFileRef by remember { mutableStateOf<FilePathReference?>(null) }
     val sessionScrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
     var restoredForSessionId by remember { mutableStateOf<String?>(null) }
+    val desktopEnv = rememberDesktopEnvironmentInfo()
+    var desktopSidebarOpen by remember { mutableStateOf(true) }
+    var desktopInspectorOpen by remember { mutableStateOf(false) }
+    var desktopInspectorTab by remember { mutableStateOf(DesktopInspectorTab.TASKS) }
+    var desktopTerminalDockOpen by remember { mutableStateOf(false) }
+    var initializedDesktopDefaults by remember { mutableStateOf(false) }
+    var isCurrentlyDesktop by remember { mutableStateOf(false) }
+    var isDesktopDialogs by remember { mutableStateOf(false) }
 
     val showSlashPalette = remember(state.composerText) {
         state.composerText.startsWith("/") && !state.composerText.contains(' ')
@@ -180,13 +199,49 @@ fun ChatScreen(
     LaunchedEffect(viewModel) {
         viewModel.uiEffects.collect { effect ->
             when (effect) {
-                ChatViewModel.UiEffect.OpenSessionsDrawer -> drawerState.open()
+                ChatViewModel.UiEffect.OpenSessionsDrawer -> {
+                    if (isCurrentlyDesktop) {
+                        desktopSidebarOpen = true
+                    } else {
+                        drawerState.open()
+                    }
+                }
                 is ChatViewModel.UiEffect.OpenRightDrawer -> {
                     viewModel.selectRightDrawerTab(effect.tab)
-                    tasksDrawerState.open()
+                    if (isCurrentlyDesktop) {
+                        desktopInspectorTab = if (effect.tab == RightDrawerTab.BTW) {
+                            DesktopInspectorTab.BTW
+                        } else {
+                            DesktopInspectorTab.TASKS
+                        }
+                        desktopInspectorOpen = true
+                    } else {
+                        tasksDrawerState.open()
+                    }
                 }
                 ChatViewModel.UiEffect.LaunchVoiceInput -> Unit
             }
+        }
+    }
+
+    LaunchedEffect(state.activeSheet, isCurrentlyDesktop) {
+        if (!isCurrentlyDesktop) return@LaunchedEffect
+        when (state.activeSheet) {
+            ActiveSheet.DIFF -> {
+                desktopInspectorTab = DesktopInspectorTab.DIFF
+                desktopInspectorOpen = true
+                viewModel.closeSheet()
+            }
+            ActiveSheet.ARTIFACT -> {
+                desktopInspectorTab = DesktopInspectorTab.ARTIFACTS
+                desktopInspectorOpen = true
+                viewModel.closeSheet()
+            }
+            ActiveSheet.TERMINAL -> {
+                desktopTerminalDockOpen = true
+                viewModel.closeSheet()
+            }
+            else -> Unit
         }
     }
 
@@ -249,65 +304,124 @@ fun ChatScreen(
         }
     }
 
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        ModalNavigationDrawer(
-            drawerState = tasksDrawerState,
-            drawerContent = {
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    TasksDrawerContent(
-                        state = state,
-                        onStopTurn = viewModel::cancelTurn,
-                        onOpenDiff = {
-                            scope.launch { tasksDrawerState.close() }
-                            viewModel.openSheet(ActiveSheet.DIFF)
-                        },
-                        onClose = { scope.launch { tasksDrawerState.close() } },
-                        onSelectTab = viewModel::selectRightDrawerTab,
-                        onBtwInputChange = viewModel::updateBtwInputText,
-                        onSendBtw = viewModel::sendBtwMessage,
-                        onStopBtw = viewModel::stopBtwTurn,
-                        onClearBtw = viewModel::clearBtwChat,
-                        onFileLinkClick = { previewFileRef = it }
-                    )
-                }
-            }
-        ) {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                ModalNavigationDrawer(
-                    drawerState = drawerState,
-        drawerContent = {
-            SessionsDrawerContent(
-                workspaceCwd = state.workspaceCwd,
-                engineHomePath = viewModel.engineHomePath,
-                profiles = state.preferences?.profiles.orEmpty(),
-                activeProfileId = state.activeProfile?.id,
-                sessions = state.filteredSessionsForActiveWorkspace,
-                onNewChat = viewModel::startFreshChat,
-                onForkChat = viewModel::forkConversation,
-                onSelectProfile = viewModel::selectProfile,
-                onChangeWorkspace = viewModel::changeWorkspaceCwd,
-                onLoadSession = { viewModel.loadSavedSession(it) },
-                onOpenSheet = viewModel::openSheet,
-                onOpenTerminal = viewModel::openTerminalSheet,
-                onCloseDrawer = { scope.launch { drawerState.close() } },
-                isSignedIn = state.standaloneSignedIn || state.sessionId != null,
-                onLogout = viewModel::logoutFromAgent,
-                projects = state.preferences?.projects.orEmpty(),
-                activeProjectId = state.preferences?.activeProjectId,
-                onSelectProject = viewModel::selectProject,
-                onSelectNoProject = viewModel::selectNoProject,
-                onSaveProject = viewModel::saveProject,
-                onDeleteProject = viewModel::deleteProject,
-                onPickSystemFolder = onPickSystemFolder,
-                currentSessionId = state.sessionId,
-                activeChatTabs = state.activeChatTabs,
-                onSwitchLiveSession = { viewModel.switchToLiveSession(it) },
-                onCloseLiveSession = viewModel::closeLiveSession
-            )
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val layoutTier = resolveWindowLayoutTier(
+            maxWidth = maxWidth,
+            env = desktopEnv,
+            preference = state.preferences?.desktopLayoutMode
+        )
+        val isDesktop = layoutTier == WindowLayoutTier.DESKTOP
+        val isMedium = layoutTier == WindowLayoutTier.MEDIUM
+        val useDesktopComposer = isDesktop || (isMedium && (desktopEnv.isDesktopEnvironment || desktopEnv.hasHardwareKeyboard))
+
+        LaunchedEffect(isDesktop, useDesktopComposer) {
+            isCurrentlyDesktop = isDesktop
+            isDesktopDialogs = isDesktop || isMedium
         }
-    ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val isExpanded = maxWidth >= 600.dp
+
+        LaunchedEffect(isDesktop, maxWidth) {
+            if (isDesktop && !initializedDesktopDefaults) {
+                initializedDesktopDefaults = true
+                desktopSidebarOpen = maxWidth >= 1040.dp
+                desktopInspectorOpen = maxWidth >= 1240.dp
+            }
+        }
+
+        if (isDesktop) {
+            DesktopWorkspaceLayout(
+                state = state,
+                viewModel = viewModel,
+                listState = listState,
+                showSlashPalette = showSlashPalette,
+                filteredCommands = filteredCommands,
+                sidebarOpen = desktopSidebarOpen,
+                onToggleSidebar = { desktopSidebarOpen = !desktopSidebarOpen },
+                inspectorOpen = desktopInspectorOpen,
+                inspectorTab = desktopInspectorTab,
+                onOpenInspector = { tab ->
+                    desktopInspectorTab = tab
+                    desktopInspectorOpen = true
+                },
+                onCloseInspector = { desktopInspectorOpen = false },
+                terminalDockOpen = desktopTerminalDockOpen,
+                onToggleTerminalDock = {
+                    if (!desktopTerminalDockOpen) {
+                        viewModel.openTerminalSheet()
+                        desktopTerminalDockOpen = true
+                    } else {
+                        desktopTerminalDockOpen = false
+                    }
+                },
+                previewFileRef = previewFileRef,
+                onFileLinkClick = { ref ->
+                    previewFileRef = ref
+                    desktopInspectorTab = DesktopInspectorTab.FILE
+                    desktopInspectorOpen = true
+                },
+                onRequestVoice = onRequestVoice,
+                onAttachImages = onAttachImages,
+                onAttachFiles = onAttachFiles,
+                onPickSystemFolder = onPickSystemFolder
+            )
+        } else {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                ModalNavigationDrawer(
+                    drawerState = tasksDrawerState,
+                    drawerContent = {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            TasksDrawerContent(
+                                state = state,
+                                onStopTurn = viewModel::cancelTurn,
+                                onOpenDiff = {
+                                    scope.launch { tasksDrawerState.close() }
+                                    viewModel.openSheet(ActiveSheet.DIFF)
+                                },
+                                onClose = { scope.launch { tasksDrawerState.close() } },
+                                onSelectTab = viewModel::selectRightDrawerTab,
+                                onBtwInputChange = viewModel::updateBtwInputText,
+                                onSendBtw = viewModel::sendBtwMessage,
+                                onStopBtw = viewModel::stopBtwTurn,
+                                onClearBtw = viewModel::clearBtwChat,
+                                onFileLinkClick = { previewFileRef = it }
+                            )
+                        }
+                    }
+                ) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        ModalNavigationDrawer(
+                            drawerState = drawerState,
+                            drawerContent = {
+                                SessionsDrawerContent(
+                                    workspaceCwd = state.workspaceCwd,
+                                    engineHomePath = viewModel.engineHomePath,
+                                    profiles = state.preferences?.profiles.orEmpty(),
+                                    activeProfileId = state.activeProfile?.id,
+                                    sessions = state.filteredSessionsForActiveWorkspace,
+                                    onNewChat = viewModel::startFreshChat,
+                                    onForkChat = viewModel::forkConversation,
+                                    onSelectProfile = viewModel::selectProfile,
+                                    onChangeWorkspace = viewModel::changeWorkspaceCwd,
+                                    onLoadSession = { viewModel.loadSavedSession(it) },
+                                    onOpenSheet = viewModel::openSheet,
+                                    onOpenTerminal = viewModel::openTerminalSheet,
+                                    onCloseDrawer = { scope.launch { drawerState.close() } },
+                                    isSignedIn = state.standaloneSignedIn || state.sessionId != null,
+                                    onLogout = viewModel::logoutFromAgent,
+                                    projects = state.preferences?.projects.orEmpty(),
+                                    activeProjectId = state.preferences?.activeProjectId,
+                                    onSelectProject = viewModel::selectProject,
+                                    onSelectNoProject = viewModel::selectNoProject,
+                                    onSaveProject = viewModel::saveProject,
+                                    onDeleteProject = viewModel::deleteProject,
+                                    onPickSystemFolder = onPickSystemFolder,
+                                    currentSessionId = state.sessionId,
+                                    activeChatTabs = state.activeChatTabs,
+                                    onSwitchLiveSession = { viewModel.switchToLiveSession(it) },
+                                    onCloseLiveSession = viewModel::closeLiveSession
+                                )
+                            }
+                        ) {
+                            val isExpanded = isMedium
 
             Row(modifier = Modifier.fillMaxSize()) {
                 if (isExpanded) {
@@ -431,7 +545,8 @@ fun ChatScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxWidth()
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.TopCenter
                         ) {
                             if (state.messages.isEmpty()) {
                                 EmptyChatHero(
@@ -451,7 +566,11 @@ fun ChatScreen(
                             } else {
                                 LazyColumn(
                                     state = listState,
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = if (isMedium) {
+                                        Modifier.widthIn(max = 820.dp).fillMaxSize()
+                                    } else {
+                                        Modifier.fillMaxSize()
+                                    },
                                     contentPadding = PaddingValues(
                                         start = 16.dp,
                                         end = 16.dp,
@@ -482,39 +601,56 @@ fun ChatScreen(
                                 onSelect = viewModel::onSlashCommandPicked,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
+                                    .widthIn(max = 820.dp)
                                     .padding(horizontal = 14.dp, vertical = 6.dp)
                             )
                         }
 
-                        FloatingComposerSection(
-                            state = state,
-                            onTextChange = viewModel::updateComposerText,
-                            onSend = { viewModel.sendPrompt() },
-                            onStop = viewModel::cancelTurn,
-                            onSendQueuedMessageNow = viewModel::sendQueuedMessageNow,
-                            onRemoveQueuedMessage = viewModel::removeQueuedMessage,
-                            onAttachImages = onAttachImages,
-                            onAttachFiles = onAttachFiles,
-                            onRemoveAttachment = viewModel::removeAttachment,
-                            onSlashTap = { viewModel.updateComposerText("/") },
-                            onVoiceTap = onRequestVoice,
-                            onOpenModeSheet = { viewModel.openSheet(ActiveSheet.MODE_MODEL) },
-                            onOpenDiffSheet = { viewModel.openSheet(ActiveSheet.DIFF) },
-                            onOpenArtifactSheet = { viewModel.openSheet(ActiveSheet.ARTIFACT) },
-                            onOpenTerminal = viewModel::openTerminalSheet,
-                            onOpenTasksDrawer = {
-                                viewModel.selectRightDrawerTab(RightDrawerTab.TASKS)
-                                scope.launch { tasksDrawerState.open() }
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = if (isMedium) Modifier.widthIn(max = 820.dp) else Modifier.fillMaxWidth()
+                            ) {
+                                FloatingComposerSection(
+                                    state = state,
+                                    onTextChange = viewModel::updateComposerText,
+                                    onSend = { viewModel.sendPrompt() },
+                                    onStop = viewModel::cancelTurn,
+                                    onSendQueuedMessageNow = viewModel::sendQueuedMessageNow,
+                                    onRemoveQueuedMessage = viewModel::removeQueuedMessage,
+                                    onAttachImages = onAttachImages,
+                                    onAttachFiles = onAttachFiles,
+                                    onRemoveAttachment = viewModel::removeAttachment,
+                                    onSlashTap = { viewModel.updateComposerText("/") },
+                                    onVoiceTap = onRequestVoice,
+                                    onOpenModeSheet = { viewModel.openSheet(ActiveSheet.MODE_MODEL) },
+                                    onOpenDiffSheet = { viewModel.openSheet(ActiveSheet.DIFF) },
+                                    onOpenArtifactSheet = { viewModel.openSheet(ActiveSheet.ARTIFACT) },
+                                    onOpenTerminal = viewModel::openTerminalSheet,
+                                    onOpenTasksDrawer = {
+                                        viewModel.selectRightDrawerTab(RightDrawerTab.TASKS)
+                                        scope.launch { tasksDrawerState.open() }
+                                    },
+                                    isDesktop = useDesktopComposer,
+                                    onSubmitSlashFirst = if (showSlashPalette && filteredCommands.isNotEmpty()) {
+                                        { viewModel.onSlashCommandPicked(filteredCommands.first()) }
+                                    } else {
+                                        null
+                                    }
+                                )
                             }
-                        )
+                        }
                     }
                 }
             }
         }
+                        }
+                    }
                 }
             }
         }
-    }
 
     // Interactive Sheets, Auth, Elicitation & Permission Prompts
     state.currentPermission?.let { perm ->
@@ -552,7 +688,8 @@ fun ChatScreen(
             onOpenBrowserUrl = { url -> viewModel.openUrlInBrowser(url, force = true) },
             onInstallToolchain = viewModel::installStandaloneToolchain,
             isSignedIn = state.standaloneSignedIn || state.sessionId != null,
-            onLogout = viewModel::logoutFromAgent
+            onLogout = viewModel::logoutFromAgent,
+            isDesktop = isDesktopDialogs
         )
         ActiveSheet.MODE_MODEL -> ModeAndModelSheet(
             configOptions = state.configOptions,
@@ -574,20 +711,25 @@ fun ChatScreen(
             onOpenSettings = { viewModel.openSheet(ActiveSheet.SETTINGS) },
             availableModelIds = state.availableModelIds,
             orchestratorConfig = state.orchestratorConfig,
-            onUpdateOrchestratorConfig = viewModel::updateOrchestratorConfig
+            onUpdateOrchestratorConfig = viewModel::updateOrchestratorConfig,
+            isDesktop = isDesktopDialogs
         )
-        ActiveSheet.DIFF -> DiffViewerSheet(
-            files = state.diffFiles,
-            onRefresh = viewModel::refreshDiff,
-            onDismiss = viewModel::closeSheet
-        )
-        ActiveSheet.ARTIFACT -> ArtifactReviewSheet(
-            artifacts = state.artifacts,
-            selectedArtifactId = state.selectedArtifactId,
-            onDecision = viewModel::approveArtifact,
-            onDismiss = viewModel::closeSheet,
-            onFileLinkClick = { previewFileRef = it }
-        )
+        ActiveSheet.DIFF -> if (!isCurrentlyDesktop) {
+            DiffViewerSheet(
+                files = state.diffFiles,
+                onRefresh = viewModel::refreshDiff,
+                onDismiss = viewModel::closeSheet
+            )
+        }
+        ActiveSheet.ARTIFACT -> if (!isCurrentlyDesktop) {
+            ArtifactReviewSheet(
+                artifacts = state.artifacts,
+                selectedArtifactId = state.selectedArtifactId,
+                onDecision = viewModel::approveArtifact,
+                onDismiss = viewModel::closeSheet,
+                onFileLinkClick = { previewFileRef = it }
+            )
+        }
         ActiveSheet.AGENTS_MCP -> AgentsAndMcpSheet(
             health = state.health,
             bridgeSettingsJson = state.bridgeSettingsJson,
@@ -619,21 +761,24 @@ fun ChatScreen(
             onSaveRules = viewModel::saveRules,
             onSaveSkill = viewModel::createOrSaveSkill,
             onUpdateCliSettingBoolean = viewModel::updateCliSettingBoolean,
-            onInstallToolchain = viewModel::installStandaloneToolchain
+            onInstallToolchain = viewModel::installStandaloneToolchain,
+            isDesktop = isDesktopDialogs
         )
-        ActiveSheet.TERMINAL -> TerminalSheet(
-            ptyClient = viewModel.ptyClient,
-            pendingCommand = state.terminalPendingCommand,
-            openedForAuth = state.openedTerminalForAuth,
-            onConsumedPendingCommand = viewModel::clearTerminalPendingCommand,
-            onDoneAuthReconnect = viewModel::finishTerminalAuthAndReconnect,
-            onOpenUrl = viewModel::openUrlInBrowser,
-            onDismiss = viewModel::closeSheet,
-            isStandalone = state.activeProfile?.isStandalone ?: false,
-            standaloneToolchainInstalled = state.standaloneToolchainInstalled,
-            onUpdateStandaloneAgy = viewModel::updateStandaloneAgy,
-            onInstallToolchain = viewModel::installStandaloneToolchain
-        )
+        ActiveSheet.TERMINAL -> if (!isCurrentlyDesktop) {
+            TerminalSheet(
+                ptyClient = viewModel.ptyClient,
+                pendingCommand = state.terminalPendingCommand,
+                openedForAuth = state.openedTerminalForAuth,
+                onConsumedPendingCommand = viewModel::clearTerminalPendingCommand,
+                onDoneAuthReconnect = viewModel::finishTerminalAuthAndReconnect,
+                onOpenUrl = viewModel::openUrlInBrowser,
+                onDismiss = viewModel::closeSheet,
+                isStandalone = state.activeProfile?.isStandalone ?: false,
+                standaloneToolchainInstalled = state.standaloneToolchainInstalled,
+                onUpdateStandaloneAgy = viewModel::updateStandaloneAgy,
+                onInstallToolchain = viewModel::installStandaloneToolchain
+            )
+        }
         ActiveSheet.SETTINGS -> ConnectionSettingsSheet(
             preferences = state.preferences,
             testResult = state.connectionTestResult,
@@ -657,22 +802,26 @@ fun ChatScreen(
             onToggleAmoled = viewModel::setAmoledDark,
             onToggleDynamicColor = viewModel::setDynamicColor,
             onSelectThemeMode = viewModel::setThemeMode,
+            onSelectDesktopLayoutMode = viewModel::setDesktopLayoutMode,
             onToggleNotifyLiveStatus = viewModel::setNotifyLiveStatus,
             onToggleNotifyPermissionAndInput = viewModel::setNotifyPermissionAndInput,
             onToggleNotifyOnDone = viewModel::setNotifyOnDone,
             onToggleNotifyOnlyInBackground = viewModel::setNotifyOnlyInBackground,
+            isDesktop = isDesktopDialogs,
             onDismiss = viewModel::closeSheet
         )
         ActiveSheet.NONE -> Unit
     }
 
-    previewFileRef?.let { ref ->
-        FilePreviewSheet(
-            fileRef = ref,
-            workspaceCwd = state.workspaceCwd,
-            engineHome = viewModel.engineHomePath,
-            onDismiss = { previewFileRef = null }
-        )
+    if (!isCurrentlyDesktop) {
+        previewFileRef?.let { ref ->
+            FilePreviewSheet(
+                fileRef = ref,
+                workspaceCwd = state.workspaceCwd,
+                engineHome = viewModel.engineHomePath,
+                onDismiss = { previewFileRef = null }
+            )
+        }
     }
 }
 
@@ -843,7 +992,7 @@ internal fun ExpressiveTopBar(
 }
 
 @Composable
-private fun StatusNoticeBanner(
+internal fun StatusNoticeBanner(
     message: String,
     showShellAction: Boolean,
     onReconnect: () -> Unit,
@@ -888,7 +1037,7 @@ private fun StatusNoticeBanner(
 }
 
 @Composable
-private fun BrowserUrlBanner(
+internal fun BrowserUrlBanner(
     url: String,
     onOpen: () -> Unit,
     onDismiss: () -> Unit
@@ -1807,7 +1956,9 @@ internal fun FloatingComposerSection(
     onOpenDiffSheet: () -> Unit,
     onOpenArtifactSheet: () -> Unit,
     onOpenTerminal: () -> Unit,
-    onOpenTasksDrawer: () -> Unit = {}
+    onOpenTasksDrawer: () -> Unit = {},
+    isDesktop: Boolean = false,
+    onSubmitSlashFirst: (() -> Unit)? = null
 ) {
     var toolsExpanded by remember { mutableStateOf(false) }
     val activeSubagents = remember(state.activeSubagents) {
@@ -1984,7 +2135,29 @@ internal fun FloatingComposerSection(
                             textDirection = detectTextDirection(state.composerText)
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isDesktop) {
+                                    Modifier.onPreviewKeyEvent { event ->
+                                        if (event.type == KeyEventType.KeyDown &&
+                                            (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                                            !event.isShiftPressed
+                                        ) {
+                                            if (onSubmitSlashFirst != null) {
+                                                onSubmitSlashFirst()
+                                            } else if (state.composerText.isNotBlank() || state.pendingAttachments.isNotEmpty()) {
+                                                onSend()
+                                            }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
                     )
                 }
 
@@ -2023,6 +2196,17 @@ internal fun FloatingComposerSection(
                     onStop = onStop
                 )
             }
+        }
+
+        if (isDesktop) {
+            Text(
+                text = "Enter to send · Shift+Enter newline · Ctrl+K commands · Ctrl+B sidebar · Ctrl+` terminal · Ctrl+N new chat",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp)
+            )
         }
     }
 }

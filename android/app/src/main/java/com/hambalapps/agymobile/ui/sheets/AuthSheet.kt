@@ -52,6 +52,7 @@ import com.hambalapps.agymobile.data.acp.AcpInitializeResult
 import com.hambalapps.agymobile.data.engine.GoogleLoginPhase
 import com.hambalapps.agymobile.data.engine.GoogleLoginState
 import com.hambalapps.agymobile.ui.components.ExpressiveLoadingIndicator
+import com.hambalapps.agymobile.ui.desktop.AdaptiveSheetContainer
 import com.hambalapps.agymobile.ui.theme.M3ExpressiveShape
 import com.hambalapps.agymobile.ui.theme.MonoCodeStyle
 
@@ -75,7 +76,8 @@ fun AuthSheet(
     onOpenBrowserUrl: (String) -> Unit = {},
     onInstallToolchain: () -> Unit = {},
     isSignedIn: Boolean = false,
-    onLogout: () -> Unit = {}
+    onLogout: () -> Unit = {},
+    isDesktop: Boolean = false
 ) {
     val context = LocalContext.current
     var showApiKeyInput by remember { mutableStateOf(false) }
@@ -87,10 +89,10 @@ fun AuthSheet(
     val guidedBusy = googleLoginState.phase == GoogleLoginPhase.STARTING ||
         googleLoginState.phase == GoogleLoginPhase.SUBMITTING_CODE
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = M3ExpressiveShape.ExtraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    AdaptiveSheetContainer(
+        isDesktop = isDesktop,
+        onDismiss = onDismiss,
+        maxWidth = 600.dp
     ) {
         Column(
             modifier = Modifier

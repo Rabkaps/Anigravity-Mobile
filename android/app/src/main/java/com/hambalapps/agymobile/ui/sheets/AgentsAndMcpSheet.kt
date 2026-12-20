@@ -52,6 +52,7 @@ import com.hambalapps.agymobile.data.engine.MarketplaceCatalogItem
 import com.hambalapps.agymobile.data.engine.SkillItemInfo
 import com.hambalapps.agymobile.ui.components.ConnectedButtonGroup
 import com.hambalapps.agymobile.ui.components.ExpressiveLoadingIndicator
+import com.hambalapps.agymobile.ui.desktop.AdaptiveSheetContainer
 import com.hambalapps.agymobile.ui.theme.M3ExpressiveShape
 import com.hambalapps.agymobile.ui.theme.MonoCodeStyle
 import org.json.JSONObject
@@ -83,17 +84,19 @@ fun AgentsAndMcpSheet(
     onSaveRules: (isGlobal: Boolean, content: String) -> Unit = { _, _ -> },
     onSaveSkill: (name: String, content: String, isGlobal: Boolean) -> Unit = { _, _, _ -> },
     onUpdateCliSettingBoolean: (key: String, enabled: Boolean) -> Unit = { _, _ -> },
-    onInstallToolchain: () -> Unit = {}
+    onInstallToolchain: () -> Unit = {},
+    isDesktop: Boolean = false
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
     var customSpecInput by remember { mutableStateOf("") }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = M3ExpressiveShape.ExtraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    AdaptiveSheetContainer(
+        isDesktop = isDesktop,
+        onDismiss = onDismiss,
+        maxWidth = 760.dp,
+        maxHeight = 820.dp
     ) {
         Column(
             modifier = Modifier

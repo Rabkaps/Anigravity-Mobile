@@ -102,6 +102,44 @@ fun TasksDrawerContent(
     onClearBtw: () -> Unit = {},
     onFileLinkClick: ((FilePathReference) -> Unit)? = null
 ) {
+    ModalDrawerSheet(
+        modifier = Modifier
+            .widthIn(max = 380.dp)
+            .fillMaxHeight(),
+        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        drawerShape = M3ExpressiveShape.ExtraLarge
+    ) {
+        TasksPaneBody(
+            state = state,
+            onStopTurn = onStopTurn,
+            onOpenDiff = onOpenDiff,
+            onClose = onClose,
+            onSelectTab = onSelectTab,
+            onBtwInputChange = onBtwInputChange,
+            onSendBtw = onSendBtw,
+            onStopBtw = onStopBtw,
+            onClearBtw = onClearBtw,
+            onFileLinkClick = onFileLinkClick,
+            isDocked = false
+        )
+    }
+}
+
+@Composable
+fun TasksPaneBody(
+    state: ChatUiState,
+    onStopTurn: () -> Unit,
+    onOpenDiff: () -> Unit,
+    onClose: () -> Unit,
+    onSelectTab: (RightDrawerTab) -> Unit = {},
+    onBtwInputChange: (String) -> Unit = {},
+    onSendBtw: (String?) -> Unit = {},
+    onStopBtw: () -> Unit = {},
+    onClearBtw: () -> Unit = {},
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null,
+    isDocked: Boolean = false,
+    modifier: Modifier = Modifier
+) {
     val allTools = state.allToolCalls
     val runningTools = state.runningTasks
     val completedTools = remember(allTools) {
@@ -133,20 +171,13 @@ fun TasksDrawerContent(
         }
     }
 
-    ModalDrawerSheet(
-        modifier = Modifier
-            .widthIn(max = 380.dp)
-            .fillMaxHeight(),
-        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        drawerShape = M3ExpressiveShape.ExtraLarge
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .then(if (isDocked) Modifier else Modifier.statusBarsPadding())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -211,22 +242,26 @@ fun TasksDrawerContent(
                         )
                     }
                 }
-                IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close side drawer"
-                    )
+                if (!isDocked) {
+                    IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close side drawer"
+                        )
+                    }
                 }
             }
 
-            ConnectedButtonGroup(
-                options = listOf("Tasks", "BTW"),
-                selectedIndex = if (state.rightDrawerTab == RightDrawerTab.TASKS) 0 else 1,
-                onSelect = { idx ->
-                    onSelectTab(if (idx == 0) RightDrawerTab.TASKS else RightDrawerTab.BTW)
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (!isDocked) {
+                ConnectedButtonGroup(
+                    options = listOf("Tasks", "BTW"),
+                    selectedIndex = if (state.rightDrawerTab == RightDrawerTab.TASKS) 0 else 1,
+                    onSelect = { idx ->
+                        onSelectTab(if (idx == 0) RightDrawerTab.TASKS else RightDrawerTab.BTW)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
             if (state.rightDrawerTab == RightDrawerTab.BTW) {
                 BtwSideChatContent(
@@ -312,7 +347,6 @@ fun TasksDrawerContent(
                     }
                 }
             }
-        }
     }
 }
 

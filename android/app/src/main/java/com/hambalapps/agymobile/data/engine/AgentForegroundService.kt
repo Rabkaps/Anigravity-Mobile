@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import com.hambalapps.agymobile.MainActivity
 import com.hambalapps.agymobile.R
@@ -59,20 +61,16 @@ class AgentForegroundService : Service() {
 
         val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Antigravity"
         val detail = intent?.getStringExtra(EXTRA_DETAIL)?.takeIf { it.isNotBlank() } ?: "Working in background…"
+        val shortText = intent?.getStringExtra(EXTRA_SHORT_TEXT)
         val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID)
-        val progress = intent?.getIntExtra(EXTRA_PROGRESS, 0) ?: 0
-        val maxProgress = intent?.getIntExtra(EXTRA_MAX_PROGRESS, 0) ?: 0
-        val indeterminate = intent?.getBooleanExtra(EXTRA_INDETERMINATE, true) ?: true
         val showStopAction = intent?.getBooleanExtra(EXTRA_SHOW_STOP_ACTION, true) ?: true
 
         val notification = buildLiveNotification(
             context = this,
             title = title,
             detail = detail,
+            shortText = shortText,
             sessionId = sessionId,
-            progress = progress,
-            maxProgress = maxProgress,
-            indeterminate = indeterminate,
             showStopAction = showStopAction
         )
         runCatching {
@@ -112,7 +110,7 @@ class AgentForegroundService : Service() {
         private val _actions = MutableSharedFlow<NotificationAction>(extraBufferCapacity = 8)
         val actions: SharedFlow<NotificationAction> = _actions.asSharedFlow()
 
-        private const val CHANNEL_LIVE_STATUS = "antigravity_active_task"
+        private const val CHANNEL_LIVE_STATUS = "antigravity_live_updates"
         private const val CHANNEL_ATTENTION = "antigravity_attention"
         private const val CHANNEL_COMPLETION = "antigravity_completion"
 
@@ -122,11 +120,13 @@ class AgentForegroundService : Service() {
 
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_DETAIL = "detail"
+        private const val EXTRA_SHORT_TEXT = "short_text"
         const val EXTRA_SESSION_ID = "session_id"
-        private const val EXTRA_PROGRESS = "progress"
-        private const val EXTRA_MAX_PROGRESS = "max_progress"
-        private const val EXTRA_INDETERMINATE = "indeterminate"
         private const val EXTRA_SHOW_STOP_ACTION = "show_stop_action"
+        private const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
+        private const val EXTRA_SHORT_CRITICAL_TEXT = "android.shortCriticalText"
+        private const val ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS =
+            "android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS"
         private const val ACTION_STOP = "com.hambalapps.agymobile.ACTION_STOP"
         private const val ACTION_CANCEL_TURN = "com.hambalapps.agymobile.ACTION_CANCEL_TURN"
         private const val ACTION_PERMISSION_ALLOW = "com.hambalapps.agymobile.ACTION_PERMISSION_ALLOW"
@@ -142,13 +142,7 @@ class AgentForegroundService : Service() {
         private var lastDetail: String? = null
 
         @Volatile
-        private var lastProgress: Int = -1
-
-        @Volatile
-        private var lastMaxProgress: Int = -1
-
-        @Volatile
-        private var lastIndeterminate: Boolean = true
+        private var lastShortText: String? = null
 
         @Volatile
         private var lastShowStopAction: Boolean = true
@@ -159,11 +153,44 @@ class AgentForegroundService : Service() {
         private fun resetLiveCache() {
             lastTitle = null
             lastDetail = null
-            lastProgress = -1
-            lastMaxProgress = -1
-            lastIndeterminate = true
+            lastShortText = null
             lastShowStopAction = true
             lastNotifyMs = 0L
+        }
+
+        fun canPostPromotedNotifications(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < 36) return true
+            val mgr = context.getSystemService(NotificationManager::class.java) ?: return false
+            return runCatching {
+                val method = mgr.javaClass.getMethod("canPostPromotedNotifications")
+                (method.invoke(mgr) as? Boolean) ?: false
+            }.getOrDefault(false)
+        }
+
+        fun openLiveUpdatesSettings(context: Context) {
+            val openedPromotion = runCatching {
+                val intent = Intent(ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (!openedPromotion) {
+                runCatching {
+                    val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(fallback)
+                }
+            }
+        }
+
+        private fun deriveChipText(title: String, shortText: String?): String {
+            val raw = shortText?.trim()?.takeIf { it.isNotEmpty() }
+                ?: title.substringAfter("·", title).trim()
+            return raw.ifBlank { "Working" }.take(16)
         }
 
         private fun ensureChannels(context: Context) {
@@ -172,10 +199,12 @@ class AgentForegroundService : Service() {
                 if (mgr.getNotificationChannel(CHANNEL_LIVE_STATUS) == null) {
                     val liveChannel = NotificationChannel(
                         CHANNEL_LIVE_STATUS,
-                        "Live Agent Status",
-                        NotificationManager.IMPORTANCE_LOW
+                        "Live Agent Updates",
+                        NotificationManager.IMPORTANCE_DEFAULT
                     ).apply {
-                        description = "Shows live status while Antigravity is thinking or running tasks"
+                        description = "Shows Android 16 Live Updates while Antigravity is working"
+                        setSound(null, null)
+                        enableVibration(false)
                         setShowBadge(false)
                     }
                     mgr.createNotificationChannel(liveChannel)
@@ -242,12 +271,56 @@ class AgentForegroundService : Service() {
             context: Context,
             title: String,
             detail: String,
+            shortText: String?,
             sessionId: String?,
-            progress: Int,
-            maxProgress: Int,
-            indeterminate: Boolean,
             showStopAction: Boolean = true
         ): Notification {
+            val chipText = deriveChipText(title, shortText)
+            val liveExtras = Bundle().apply {
+                putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
+                if (chipText.isNotBlank()) {
+                    putCharSequence(EXTRA_SHORT_CRITICAL_TEXT, chipText)
+                }
+            }
+            val contentIntent = createLaunchPendingIntent(context, NOTIFICATION_ID, sessionId)
+            val stopIntent = if (showStopAction) {
+                createServiceActionPendingIntent(context, 4801, ACTION_CANCEL_TURN)
+            } else {
+                null
+            }
+
+            if (Build.VERSION.SDK_INT >= 36) {
+                val nativeBuilder = Notification.Builder(context, CHANNEL_LIVE_STATUS)
+                    .setContentTitle(title)
+                    .setContentText(detail)
+                    .setStyle(Notification.BigTextStyle().bigText(detail))
+                    .setSmallIcon(R.drawable.ic_notification_antigravity)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setCategory(Notification.CATEGORY_STATUS)
+                    .setContentIntent(contentIntent)
+                    .addExtras(liveExtras)
+
+                runCatching {
+                    nativeBuilder.javaClass
+                        .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                        .invoke(nativeBuilder, true)
+                }
+                if (chipText.isNotBlank()) {
+                    runCatching {
+                        nativeBuilder.javaClass
+                            .getMethod("setShortCriticalText", String::class.java)
+                            .invoke(nativeBuilder, chipText)
+                    }
+                }
+                if (stopIntent != null) {
+                    nativeBuilder.addAction(
+                        Notification.Action.Builder(null, "Stop", stopIntent).build()
+                    )
+                }
+                return nativeBuilder.build()
+            }
+
             val builder = NotificationCompat.Builder(context, CHANNEL_LIVE_STATUS)
                 .setContentTitle(title)
                 .setContentText(detail)
@@ -256,22 +329,12 @@ class AgentForegroundService : Service() {
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setSilent(true)
-                .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-                .setContentIntent(createLaunchPendingIntent(context, NOTIFICATION_ID, sessionId))
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setContentIntent(contentIntent)
+                .addExtras(liveExtras)
 
-            if (indeterminate) {
-                builder.setProgress(0, 0, true)
-            } else if (maxProgress > 0) {
-                builder.setProgress(maxProgress, progress.coerceIn(0, maxProgress), false)
-            } else {
-                builder.setProgress(0, 0, false)
-            }
-            if (showStopAction) {
-                builder.addAction(
-                    0,
-                    "Stop",
-                    createServiceActionPendingIntent(context, 4801, ACTION_CANCEL_TURN)
-                )
+            if (stopIntent != null) {
+                builder.addAction(0, "Stop", stopIntent)
             }
             return builder.build()
         }
@@ -281,38 +344,37 @@ class AgentForegroundService : Service() {
                 context = context,
                 title = "Antigravity",
                 detail = detail,
-                indeterminate = true,
+                shortText = "Working",
                 force = true
             )
         }
 
+        @Suppress("UNUSED_PARAMETER")
         fun startOrUpdateLive(
             context: Context,
             title: String,
             detail: String,
             sessionId: String? = null,
+            shortText: String? = null,
             progress: Int = 0,
             maxProgress: Int = 0,
             indeterminate: Boolean = true,
             showStopAction: Boolean = true,
             force: Boolean = false
         ) {
+            val resolvedShortText = deriveChipText(title, shortText)
             val now = System.currentTimeMillis()
             if (isActive) {
                 val isSame = title == lastTitle &&
                     detail == lastDetail &&
-                    progress == lastProgress &&
-                    maxProgress == lastMaxProgress &&
-                    indeterminate == lastIndeterminate &&
+                    resolvedShortText == lastShortText &&
                     showStopAction == lastShowStopAction
                 if (isSame) return
                 if (!force && title == lastTitle && (now - lastNotifyMs) < 400L) return
 
                 lastTitle = title
                 lastDetail = detail
-                lastProgress = progress
-                lastMaxProgress = maxProgress
-                lastIndeterminate = indeterminate
+                lastShortText = resolvedShortText
                 lastShowStopAction = showStopAction
                 lastNotifyMs = now
 
@@ -325,10 +387,8 @@ class AgentForegroundService : Service() {
                             context = context,
                             title = title,
                             detail = detail,
+                            shortText = resolvedShortText,
                             sessionId = sessionId,
-                            progress = progress,
-                            maxProgress = maxProgress,
-                            indeterminate = indeterminate,
                             showStopAction = showStopAction
                         )
                     )
@@ -339,9 +399,7 @@ class AgentForegroundService : Service() {
             isActive = true
             lastTitle = title
             lastDetail = detail
-            lastProgress = progress
-            lastMaxProgress = maxProgress
-            lastIndeterminate = indeterminate
+            lastShortText = resolvedShortText
             lastShowStopAction = showStopAction
             lastNotifyMs = now
 
@@ -349,9 +407,7 @@ class AgentForegroundService : Service() {
                 val intent = Intent(context, AgentForegroundService::class.java)
                     .putExtra(EXTRA_TITLE, title)
                     .putExtra(EXTRA_DETAIL, detail)
-                    .putExtra(EXTRA_PROGRESS, progress)
-                    .putExtra(EXTRA_MAX_PROGRESS, maxProgress)
-                    .putExtra(EXTRA_INDETERMINATE, indeterminate)
+                    .putExtra(EXTRA_SHORT_TEXT, resolvedShortText)
                     .putExtra(EXTRA_SHOW_STOP_ACTION, showStopAction)
                     .apply {
                         if (!sessionId.isNullOrBlank()) {

@@ -51,6 +51,7 @@ import com.hambalapps.agymobile.ui.components.BridgeConnectionState
 import com.hambalapps.agymobile.ui.components.ConnectedButtonGroup
 import com.hambalapps.agymobile.ui.components.ExpressiveLoadingIndicator
 import com.hambalapps.agymobile.ui.theme.M3ExpressiveMotion
+import com.hambalapps.agymobile.ui.desktop.AdaptiveSheetContainer
 import com.hambalapps.agymobile.ui.theme.M3ExpressiveShape
 import java.time.Duration
 import java.time.Instant
@@ -78,12 +79,12 @@ fun ModeAndModelSheet(
     onOpenSettings: () -> Unit = {},
     availableModelIds: List<String> = emptyList(),
     orchestratorConfig: OrchestratorConfig = OrchestratorConfig(),
-    onUpdateOrchestratorConfig: (plannerModelId: String, executorModelId: String) -> Unit = { _, _ -> }
+    onUpdateOrchestratorConfig: (plannerModelId: String, executorModelId: String) -> Unit = { _, _ -> },
+    isDesktop: Boolean = false
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = M3ExpressiveShape.ExtraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    AdaptiveSheetContainer(
+        isDesktop = isDesktop,
+        onDismiss = onDismiss
     ) {
         ModeAndModelSheetContent(
             configOptions = configOptions,

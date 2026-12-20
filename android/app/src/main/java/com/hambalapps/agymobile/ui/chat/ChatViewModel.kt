@@ -1634,7 +1634,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 title = "Antigravity · Permission required",
                 detail = detail,
                 sessionId = perm.sessionId.ifBlank { state.sessionId },
-                indeterminate = false,
+                shortText = "Permission",
                 showStopAction = showStopAction,
                 force = force
             )
@@ -1648,7 +1648,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 title = "Antigravity · Input required",
                 detail = elic.message.take(140),
                 sessionId = elic.sessionId.ifBlank { state.sessionId },
-                indeterminate = false,
+                shortText = "Input",
                 showStopAction = showStopAction,
                 force = force
             )
@@ -1685,9 +1685,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 title = "Antigravity · Doing task",
                 detail = formatted + suffix,
                 sessionId = state.sessionId,
-                progress = donePlan,
-                maxProgress = planSteps.size,
-                indeterminate = planSteps.isEmpty(),
+                shortText = "Working",
                 force = force
             )
             return
@@ -1701,7 +1699,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 title = "Antigravity · Doing task",
                 detail = "${live.title}: $formatted",
                 sessionId = live.sessionId,
-                indeterminate = true,
+                shortText = "Working",
                 force = force
             )
             return
@@ -1716,7 +1714,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 title = "Antigravity · Running agent",
                 detail = label,
                 sessionId = state.sessionId,
-                indeterminate = true,
+                shortText = "Agent",
                 force = force
             )
             return
@@ -1735,7 +1733,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 title = "Antigravity · Running agent",
                 detail = "${live.title}: $label",
                 sessionId = live.sessionId,
-                indeterminate = true,
+                shortText = "Agent",
                 force = force
             )
             return
@@ -1759,7 +1757,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 title = "Antigravity · Thinking",
                 detail = thoughtSnippet,
                 sessionId = state.sessionId,
-                indeterminate = true,
+                shortText = "Thinking",
                 force = force
             )
             return
@@ -1784,7 +1782,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 title = "Antigravity · Thinking",
                 detail = "${bgThinking.title}: $thoughtSnippet",
                 sessionId = bgThinking.sessionId,
-                indeterminate = true,
+                shortText = "Thinking",
                 force = force
             )
             return
@@ -1797,7 +1795,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 title = "Antigravity · Responding",
                 detail = "Writing response…",
                 sessionId = state.sessionId,
-                indeterminate = true,
+                shortText = "Replying",
                 force = force
             )
             return
@@ -1811,7 +1809,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 title = "Antigravity · Responding",
                 detail = "${bgResponding.title}: Writing response…",
                 sessionId = bgResponding.sessionId,
-                indeterminate = true,
+                shortText = "Replying",
                 force = force
             )
             return
@@ -3023,6 +3021,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setThemeMode(mode: String) {
         viewModelScope.launch { settingsRepo.setThemeMode(mode) }
+    }
+
+    fun setDesktopLayoutMode(mode: String) {
+        viewModelScope.launch { settingsRepo.setDesktopLayoutMode(mode) }
     }
 
     fun setNotifyLiveStatus(enabled: Boolean) {

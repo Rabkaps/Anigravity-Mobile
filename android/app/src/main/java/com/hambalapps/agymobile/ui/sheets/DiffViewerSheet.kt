@@ -45,14 +45,28 @@ fun DiffViewerSheet(
         shape = M3ExpressiveShape.ExtraLarge,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
-        Column(
+        DiffViewerContent(
+            files = files,
+            onRefresh = onRefresh,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 320.dp, max = 640.dp)
                 .padding(horizontal = 18.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+                .padding(bottom = 24.dp)
+        )
+    }
+}
+
+@Composable
+fun DiffViewerContent(
+    files: List<DiffFileEntry>,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -91,7 +105,6 @@ fun DiffViewerSheet(
                     }
                 }
             }
-        }
     }
 }
 

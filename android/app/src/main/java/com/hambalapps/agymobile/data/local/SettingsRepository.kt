@@ -71,7 +71,8 @@ data class AppPreferences(
     val notifyPermissionAndInput: Boolean = true,
     val notifyOnDone: Boolean = true,
     val notifyOnlyInBackground: Boolean = false,
-    val lastSessionId: String = ""
+    val lastSessionId: String = "",
+    val desktopLayoutMode: String = "auto"
 ) {
     val activeProfile: ConnectionProfile
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
@@ -102,6 +103,7 @@ class SettingsRepository(private val context: Context) {
         val NOTIFY_ON_DONE = booleanPreferencesKey("notify_on_done")
         val NOTIFY_ONLY_BACKGROUND = booleanPreferencesKey("notify_only_background")
         val LAST_SESSION_ID = stringPreferencesKey("last_session_id")
+        val DESKTOP_LAYOUT_MODE = stringPreferencesKey("desktop_layout_mode")
     }
 
     private val standaloneDefaultCwd = "${context.filesDir.absolutePath}/engine/home"
@@ -167,7 +169,8 @@ class SettingsRepository(private val context: Context) {
             notifyPermissionAndInput = prefs[Keys.NOTIFY_PERMISSION_INPUT] ?: true,
             notifyOnDone = prefs[Keys.NOTIFY_ON_DONE] ?: true,
             notifyOnlyInBackground = prefs[Keys.NOTIFY_ONLY_BACKGROUND] ?: false,
-            lastSessionId = prefs[Keys.LAST_SESSION_ID] ?: ""
+            lastSessionId = prefs[Keys.LAST_SESSION_ID] ?: "",
+            desktopLayoutMode = prefs[Keys.DESKTOP_LAYOUT_MODE] ?: "auto"
         )
     }
 
@@ -216,6 +219,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setThemeMode(mode: String) {
         context.dataStore.edit { prefs -> prefs[Keys.THEME_MODE] = mode }
+    }
+
+    suspend fun setDesktopLayoutMode(mode: String) {
+        context.dataStore.edit { prefs -> prefs[Keys.DESKTOP_LAYOUT_MODE] = mode }
     }
 
     suspend fun setSelectedModel(model: String) {

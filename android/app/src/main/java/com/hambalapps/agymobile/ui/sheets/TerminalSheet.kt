@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.OpenInBrowser
@@ -63,6 +64,55 @@ fun TerminalSheet(
     onUpdateStandaloneAgy: () -> Unit = {},
     onInstallToolchain: () -> Unit = {}
 ) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = M3ExpressiveShape.ExtraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        TerminalPaneContent(
+            ptyClient = ptyClient,
+            pendingCommand = pendingCommand,
+            openedForAuth = openedForAuth,
+            onConsumedPendingCommand = onConsumedPendingCommand,
+            onDoneAuthReconnect = onDoneAuthReconnect,
+            onOpenUrl = onOpenUrl,
+            isStandalone = isStandalone,
+            standaloneToolchainInstalled = standaloneToolchainInstalled,
+            onUpdateStandaloneAgy = {
+                onDismiss()
+                onUpdateStandaloneAgy()
+            },
+            onInstallToolchain = {
+                onDismiss()
+                onInstallToolchain()
+            },
+            isDocked = false,
+            onClose = null,
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 24.dp)
+        )
+    }
+}
+
+@Composable
+fun TerminalPaneContent(
+    ptyClient: PtyWebSocketClient,
+    pendingCommand: String? = null,
+    openedForAuth: Boolean = false,
+    onConsumedPendingCommand: () -> Unit = {},
+    onDoneAuthReconnect: () -> Unit = {},
+    onOpenUrl: (url: String, force: Boolean) -> Unit = { _, _ -> },
+    isStandalone: Boolean = false,
+    standaloneToolchainInstalled: Boolean = false,
+    onUpdateStandaloneAgy: () -> Unit = {},
+    onInstallToolchain: () -> Unit = {},
+    isDocked: Boolean = false,
+    onClose: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     val output by ptyClient.output.collectAsState()
     val connected by ptyClient.connected.collectAsState()
@@ -91,19 +141,10 @@ fun TerminalSheet(
         scrollState.animateScrollTo(scrollState.maxValue)
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = M3ExpressiveShape.ExtraLarge,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .imePadding()
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -131,6 +172,11 @@ fun TerminalSheet(
                 IconButton(onClick = { ptyClient.clearOutput() }) {
                     Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear terminal")
                 }
+                if (onClose != null) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close terminal")
+                    }
+                }
             }
 
             Row(
@@ -141,18 +187,12 @@ fun TerminalSheet(
             ) {
                 if (isStandalone) {
                     AssistChip(
-                        onClick = {
-                            onDismiss()
-                            onUpdateStandaloneAgy()
-                        },
+                        onClick = onUpdateStandaloneAgy,
                         label = { Text("Update agy") }
                     )
                     if (!standaloneToolchainInstalled) {
                         AssistChip(
-                            onClick = {
-                                onDismiss()
-                                onInstallToolchain()
-                            },
+                            onClick = onInstallToolchain,
                             label = { Text("Install Git & NPM") }
                         )
                     }
@@ -214,9 +254,15 @@ fun TerminalSheet(
             }
 
             Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(280.dp),
+                modifier = if (isDocked) {
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .height(280.dp)
+                },
                 shape = M3ExpressiveShape.Large,
                 color = MaterialTheme.colorScheme.surfaceContainerLowest
             ) {
@@ -279,6 +325,5 @@ fun TerminalSheet(
                     Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Run command")
                 }
             }
-        }
     }
 }
