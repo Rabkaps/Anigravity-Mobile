@@ -398,20 +398,28 @@ data class ChatUiState(
         get() {
             val activeProj = preferences?.activeProject
             val allProjects = preferences?.projects.orEmpty()
+            val hiddenIds = preferences?.hiddenSessionIds ?: emptySet()
             val projectRoots = allProjects
                 .map { normalizeWorkspacePath(it.rootDir) }
                 .filter { it.isNotBlank() }
 
+            val visibleSessions = savedSessions
+                .filter { session ->
+                    session.id !in hiddenIds &&
+                        !session.title.trim().startsWith("[Live Main Agent Snapshot]")
+                }
+                .distinctBy { it.id }
+
             return if (activeProj != null) {
                 val activeRoot = normalizeWorkspacePath(activeProj.rootDir)
                 if (activeRoot.isBlank()) emptyList()
-                else savedSessions.filter { session ->
+                else visibleSessions.filter { session ->
                     val scwd = normalizeWorkspacePath(session.cwd)
                     scwd == activeRoot || scwd.startsWith("$activeRoot/")
                 }
             } else {
                 // General (No project): show sessions not belonging to any saved project's rootDir
-                savedSessions.filter { session ->
+                visibleSessions.filter { session ->
                     val scwd = normalizeWorkspacePath(session.cwd)
                     scwd.isBlank() || projectRoots.none { root ->
                         scwd == root || scwd.startsWith("$root/")

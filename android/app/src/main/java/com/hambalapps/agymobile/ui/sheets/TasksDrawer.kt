@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -78,6 +79,7 @@ import com.hambalapps.agymobile.ui.chat.MarkdownText
 import com.hambalapps.agymobile.ui.chat.MessageRole
 import com.hambalapps.agymobile.ui.chat.RightDrawerTab
 import com.hambalapps.agymobile.ui.chat.ToolCallUi
+import com.hambalapps.agymobile.ui.chat.linkifyPlainText
 import com.hambalapps.agymobile.ui.components.ConnectedButtonGroup
 import com.hambalapps.agymobile.ui.components.ExpressiveLoadingIndicator
 import com.hambalapps.agymobile.ui.theme.M3ExpressiveMotion
@@ -522,11 +524,17 @@ private fun BtwMessageBubble(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (isUser) {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    val linkColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    val linkedText = remember(message.text, linkColor) {
+                        linkifyPlainText(message.text, linkColor)
+                    }
+                    SelectionContainer {
+                        Text(
+                            text = linkedText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
                 } else {
                     if (message.isStreaming && message.text.isBlank()) {
                         Row(
@@ -961,19 +969,26 @@ private fun TaskLogCard(
                     shape = M3ExpressiveShape.Medium,
                     color = MaterialTheme.colorScheme.surfaceContainerLowest
                 ) {
-                    Text(
-                        text = tool.textOutput.ifBlank {
-                            if (isRunning) "Waiting for output…" else "(no text output)"
-                        },
-                        style = MonoCodeStyle,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp, max = 240.dp)
-                            .verticalScroll(vScroll)
-                            .horizontalScroll(hScroll)
-                            .padding(10.dp)
-                    )
+                    val linkColor = MaterialTheme.colorScheme.primary
+                    val displayText = tool.textOutput.ifBlank {
+                        if (isRunning) "Waiting for output…" else "(no text output)"
+                    }
+                    val linkedOutput = remember(displayText, linkColor) {
+                        linkifyPlainText(displayText, linkColor)
+                    }
+                    SelectionContainer {
+                        Text(
+                            text = linkedOutput,
+                            style = MonoCodeStyle,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp, max = 240.dp)
+                                .verticalScroll(vScroll)
+                                .horizontalScroll(hScroll)
+                                .padding(10.dp)
+                        )
+                    }
                 }
             }
         }

@@ -142,8 +142,9 @@ fun SessionsDrawerContent(
     val liveSessionIds = remember(activeChatTabs) { activeChatTabs.map { it.sessionId }.toSet() }
     val filteredSessions = remember(sessions, sessionSearchQuery) {
         val q = sessionSearchQuery.trim().lowercase()
-        if (q.isEmpty()) sessions
-        else sessions.filter {
+        val deduped = sessions.distinctBy { it.id }
+        if (q.isEmpty()) deduped
+        else deduped.filter {
             it.title.lowercase().contains(q) || it.cwd.lowercase().contains(q)
         }
     }
@@ -587,7 +588,10 @@ fun SessionsDrawerContent(
                 )
                 Spacer(Modifier.height(6.dp))
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 180.dp)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     activeChatTabs.forEach { tab ->

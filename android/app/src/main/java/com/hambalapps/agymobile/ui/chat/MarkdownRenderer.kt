@@ -537,16 +537,58 @@ private fun CodeFenceCard(language: String, code: String) {
     }
 }
 
+private fun normalizeExternalUrl(rawUrl: String): String {
+    val trimmed = rawUrl.trim()
+    return if (trimmed.startsWith("www.", ignoreCase = true)) "https://$trimmed" else trimmed
+}
+
+private fun isSupportedExternalUrl(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    return trimmed.startsWith("https://", ignoreCase = true) ||
+        trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("www.", ignoreCase = true) ||
+        trimmed.startsWith("mailto:", ignoreCase = true) ||
+        trimmed.startsWith("tel:", ignoreCase = true)
+}
+
+private fun findBalancedClosingParen(input: String, openParenIndex: Int): Int {
+    if (openParenIndex !in input.indices || input[openParenIndex] != '(') return -1
+    var depth = 0
+    var idx = openParenIndex
+    while (idx < input.length) {
+        when (input[idx]) {
+            '(' -> depth++
+            ')' -> {
+                depth--
+                if (depth == 0) return idx
+            }
+            '\n' -> return -1
+        }
+        idx++
+    }
+    return -1
+}
+
 private fun AnnotatedString.Builder.appendLink(
     label: String,
     url: String,
-    linkColor: Color
+    linkColor: Color,
+    inlineCodeBg: Color? = null,
+    inlineCodeFg: Color? = null,
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null
 ) {
-    val isBareUrl = label == url || label.startsWith("http://") || label.startsWith("https://")
+    val normalizedUrl = normalizeExternalUrl(url)
+    val isBareUrl = label == url ||
+        label == normalizedUrl ||
+        label.startsWith("http://", ignoreCase = true) ||
+        label.startsWith("https://", ignoreCase = true) ||
+        label.startsWith("www.", ignoreCase = true) ||
+        label.startsWith("mailto:", ignoreCase = true) ||
+        label.startsWith("tel:", ignoreCase = true)
     if (isBareUrl) append(LRI)
     withLink(
         LinkAnnotation.Url(
-            url = url,
+            url = normalizedUrl,
             styles = TextLinkStyles(
                 style = SpanStyle(
                     color = linkColor,
@@ -555,13 +597,24 @@ private fun AnnotatedString.Builder.appendLink(
             )
         )
     ) {
-        append(label)
+        if (!isBareUrl && inlineCodeBg != null && inlineCodeFg != null) {
+            appendInlineStyled(label, inlineCodeBg, inlineCodeFg, linkColor, onFileLinkClick)
+        } else {
+            append(label)
+        }
     }
     if (isBareUrl) append(PDI)
 }
 
 private fun consumeBareUrl(input: String, start: Int): String? {
-    if (!input.startsWith("https://", start) && !input.startsWith("http://", start)) return null
+    val isHttp = input.regionMatches(start, "https://", 0, 8, ignoreCase = true) ||
+        input.regionMatches(start, "http://", 0, 7, ignoreCase = true)
+    val isWww = input.regionMatches(start, "www.", 0, 4, ignoreCase = true) &&
+        (start == 0 || !input[start - 1].isLetterOrDigit())
+    val isMailto = input.regionMatches(start, "mailto:", 0, 7, ignoreCase = true)
+    val isTel = input.regionMatches(start, "tel:", 0, 4, ignoreCase = true)
+    if (!isHttp && !isWww && !isMailto && !isTel) return null
+
     var end = start
     while (end < input.length) {
         val ch = input[end]
@@ -572,11 +625,19 @@ private fun consumeBareUrl(input: String, start: Int): String? {
     while (raw.isNotEmpty()) {
         val last = raw.last()
         val isTrailingPunct = last in ".,;:!?" ||
-            (last == ')' && raw.count { it == '(' } < raw.count { it == ')' })
+            (last == ')' && raw.count { it == '(' } < raw.count { it == ')' }) ||
+            (last == ']' && raw.count { it == '[' } < raw.count { it == ']' })
         if (!isTrailingPunct) break
         raw = raw.dropLast(1)
     }
-    return raw.takeIf { it.length > 8 }
+    val minLen = when {
+        isHttp -> 9
+        isWww -> 6
+        isMailto -> 10
+        isTel -> 7
+        else -> 8
+    }
+    return raw.takeIf { it.length >= minLen }
 }
 
 internal fun linkifyPlainText(input: String, linkColor: Color): AnnotatedString = buildAnnotatedString {
@@ -666,12 +727,24 @@ private fun AnnotatedString.Builder.appendInlineStyled(
                     closeBracket + 1 < input.length &&
                     input[closeBracket + 1] == '('
                 ) {
-                    val closeParen = input.indexOf(')', closeBracket + 2)
+                    val closeParen = findBalancedClosingParen(input, closeBracket + 1)
                     if (closeParen > closeBracket + 2) {
                         val label = input.substring(i + 1, closeBracket)
-                        val url = input.substring(closeBracket + 2, closeParen).trim()
-                        if (url.startsWith("https://") || url.startsWith("http://")) {
-                            appendLink(label, url, linkColor)
+                        val rawUrl = input.substring(closeBracket + 2, closeParen).trim()
+                        val url = if (rawUrl.startsWith("<") && rawUrl.endsWith(">") && rawUrl.length > 2) {
+                            rawUrl.substring(1, rawUrl.length - 1).trim()
+                        } else {
+                            rawUrl
+                        }
+                        if (isSupportedExternalUrl(url)) {
+                            appendLink(
+                                label = label,
+                                url = url,
+                                linkColor = linkColor,
+                                inlineCodeBg = inlineCodeBg,
+                                inlineCodeFg = inlineCodeFg,
+                                onFileLinkClick = onFileLinkClick
+                            )
                             i = closeParen + 1
                             continue
                         }
@@ -714,7 +787,44 @@ private fun AnnotatedString.Builder.appendInlineStyled(
                 }
                 append(input[i++])
             }
-            input.startsWith("https://", i) || input.startsWith("http://", i) -> {
+            input[i] == '<' -> {
+                val closeAngle = input.indexOf('>', i + 1)
+                if (closeAngle > i + 1) {
+                    val inner = input.substring(i + 1, closeAngle).trim()
+                    if (isSupportedExternalUrl(inner)) {
+                        appendLink(inner, inner, linkColor)
+                        i = closeAngle + 1
+                        continue
+                    }
+                    if (inner.startsWith("file://", ignoreCase = true)) {
+                        val parsed = parseFileUri(inner)
+                        if (parsed != null) {
+                            val suffix = when {
+                                parsed.startLine != null && parsed.endLine != null && parsed.endLine != parsed.startLine ->
+                                    ":${parsed.startLine}-${parsed.endLine}"
+                                parsed.startLine != null -> ":${parsed.startLine}"
+                                else -> ""
+                            }
+                            val displayLabel = parsed.basename + suffix
+                            appendFileLink(
+                                ref = parsed.copy(label = displayLabel),
+                                displayLabel = displayLabel,
+                                inlineCodeBg = inlineCodeBg,
+                                inlineCodeFg = inlineCodeFg,
+                                onFileLinkClick = onFileLinkClick
+                            )
+                            i = closeAngle + 1
+                            continue
+                        }
+                    }
+                }
+                append(input[i++])
+            }
+            input.regionMatches(i, "https://", 0, 8, ignoreCase = true) ||
+                input.regionMatches(i, "http://", 0, 7, ignoreCase = true) ||
+                (input.regionMatches(i, "www.", 0, 4, ignoreCase = true) && (i == 0 || !input[i - 1].isLetterOrDigit())) ||
+                input.regionMatches(i, "mailto:", 0, 7, ignoreCase = true) ||
+                input.regionMatches(i, "tel:", 0, 4, ignoreCase = true) -> {
                 val url = consumeBareUrl(input, i)
                 if (url != null) {
                     appendLink(url, url, linkColor)

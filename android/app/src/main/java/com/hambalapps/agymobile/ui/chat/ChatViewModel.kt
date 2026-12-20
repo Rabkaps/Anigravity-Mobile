@@ -74,6 +74,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         data class OpenRightDrawer(val tab: RightDrawerTab) : UiEffect
     }
 
+    private enum class AgentStreamPhase { IDLE, THINKING, TOOL, RESPONDING }
+
     private data class LiveChatSession(
         val sessionId: String,
         val title: String,
@@ -91,7 +93,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val turnGeneration: Long = 0L,
         val promptJob: Job? = null,
         val hasUnreadUpdate: Boolean = false,
-        val updatedAtMs: Long = System.currentTimeMillis()
+        val updatedAtMs: Long = System.currentTimeMillis(),
+        val streamPhase: AgentStreamPhase = AgentStreamPhase.IDLE
     )
 
     private val _uiState = MutableStateFlow(
@@ -114,8 +117,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var activeUserMessageId: String? = null
     private var activePromptJob: Job? = null
     private var sessionLoadJob: Job? = null
+    private var sessionCreateJob: Job? = null
     private var btwJob: Job? = null
     private var turnGeneration: Long = 0L
+    @Volatile
+    private var currentStreamPhase: AgentStreamPhase = AgentStreamPhase.IDLE
+    @Volatile
+    private var isAppInForeground: Boolean = true
     @Volatile
     private var acceptingStreamUpdates: Boolean = false
     @Volatile
@@ -163,6 +171,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             engineManager.lastBrowserUrl.collect { url ->
                 if (!url.isNullOrBlank()) {
                     _uiState.update { it.copy(pendingBrowserUrl = url) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            AgentForegroundService.actions.collect { action ->
+                when (action) {
+                    AgentForegroundService.NotificationAction.CancelActiveTurn -> cancelTurn()
+                    is AgentForegroundService.NotificationAction.RespondPermission -> {
+                        val perm = _uiState.value.currentPermission ?: return@collect
+                        val optionId = if (action.allow) {
+                            perm.options.firstOrNull {
+                                it.kind == "allow_once" || it.kind == "allow_always" || !it.kind.startsWith("reject")
+                            }?.optionId
+                        } else {
+                            perm.options.firstOrNull { it.kind.startsWith("reject") }?.optionId
+                        }
+                        respondPermission(perm, optionId)
+                    }
                 }
             }
         }
@@ -265,14 +291,32 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setAppInForeground(inForeground: Boolean) {
+        isAppInForeground = inForeground
+        if (inForeground) {
+            AgentForegroundService.clearDone(getApplication())
+        }
+    }
+
+    fun handleNotificationTap(sessionId: String?) {
+        AgentForegroundService.clearDone(getApplication())
+        if (!sessionId.isNullOrBlank() && liveSessions.containsKey(sessionId) && sessionId != _uiState.value.sessionId) {
+            switchToLiveSession(sessionId)
+        }
+    }
+
     private fun settleIfTurnActive() {
         if (_uiState.value.isStreaming || _uiState.value.runningTasks.isNotEmpty() || activePromptJob?.isActive == true) {
             acceptingStreamUpdates = false
+            currentStreamPhase = AgentStreamPhase.IDLE
             turnGeneration++
             activePromptJob?.cancel()
             activePromptJob = null
             settleTurnState(finalTaskStatus = "failed")
-            AgentForegroundService.stop(getApplication())
+            if (_uiState.value.permissionQueue.isEmpty() && _uiState.value.elicitationQueue.isEmpty()) {
+                AgentForegroundService.clearAttention(getApplication())
+            }
+            syncLiveNotification(force = true)
         }
     }
 
@@ -319,6 +363,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(permissionQueue = it.permissionQueue + event.request)
                     }
+                    val detail = formatToolTitleForDisplay(
+                        event.request.title,
+                        _uiState.value.workspaceCwd,
+                        engineHomePath
+                    ).ifBlank { event.request.title }
+                    if (shouldNotifyAttention()) {
+                        AgentForegroundService.notifyAttention(
+                            context = getApplication(),
+                            title = "Permission required",
+                            detail = detail,
+                            sessionId = event.request.sessionId.ifBlank { _uiState.value.sessionId },
+                            silent = isAppInForeground,
+                            isPermission = true
+                        )
+                    }
+                    syncLiveNotification(force = true)
                 }
             }
             is AcpClientEvent.ElicitationRequested -> {
@@ -332,6 +392,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(elicitationQueue = it.elicitationQueue + event.request)
                 }
+                if (shouldNotifyAttention()) {
+                    AgentForegroundService.notifyAttention(
+                        context = getApplication(),
+                        title = "Input required",
+                        detail = event.request.message.take(180),
+                        sessionId = event.request.sessionId.ifBlank { _uiState.value.sessionId },
+                        silent = isAppInForeground,
+                        isPermission = false
+                    )
+                }
+                syncLiveNotification(force = true)
             }
             is AcpClientEvent.BridgeNotice -> {
                 _uiState.update { it.copy(statusBanner = event.message) }
@@ -444,7 +515,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 val initResult = AcpParser.parseInitializeResult(initRaw)
                 _uiState.update { it.copy(initializeResult = initResult) }
-                createNewSession()
+                val prefs = settingsRepo.preferencesFlow.first()
+                val lastSid = prefs.lastSessionId
+                if (initResult.supportsLoadSession && lastSid.isNotBlank() && lastSid !in prefs.hiddenSessionIds) {
+                    loadSavedSession(lastSid, fallbackToNewOnFailure = true)
+                } else {
+                    createNewSession()
+                }
             }.onFailure { err ->
                 val isAuthErr = (err is AcpRpcException && err.code == -32000) ||
                     (err.message?.contains("auth", ignoreCase = true) == true) ||
@@ -640,6 +717,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun onGuidedLoginCompleted() {
         viewModelScope.launch {
             settingsRepo.setGeminiApiKey("")
+            settingsRepo.setLastSessionId("")
             localAcpClient.setEnvOverrides(mapOf("GEMINI_API_KEY" to ""))
             engineManager.setModelProviderGemini(false)
             refreshStandaloneStatus()
@@ -716,6 +794,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             state.copy(elicitationQueue = state.elicitationQueue.filterNot { it.rpcId == request.rpcId })
         }
+        syncAttentionNotificationAfterResolve()
+        syncLiveNotification(force = true)
     }
 
     fun updateComposerText(text: String) {
@@ -1053,6 +1133,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         ?: error("Could not start side-chat session.")
                     sessionIdForTurn = createdId
                     btwSessionId = createdId
+                    viewModelScope.launch {
+                        settingsRepo.addHiddenSessionId(createdId)
+                    }
 
                     val activeModel = _uiState.value.modelOption?.currentValue.orEmpty()
                     if (activeModel.isNotBlank()) {
@@ -1243,6 +1326,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val agentMsg = ChatMessageUi(role = MessageRole.AGENT, isStreaming = true)
         activeAgentMessageId = agentMsg.id
         acceptingStreamUpdates = true
+        currentStreamPhase = AgentStreamPhase.THINKING
         val myGen = ++turnGeneration
 
         _uiState.update { state ->
@@ -1258,7 +1342,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 statusBanner = null
             )
         }
-        AgentForegroundService.start(getApplication(), "Running task…")
+        AgentForegroundService.clearDone(getApplication())
+        syncLiveNotification(force = true)
 
         val promptBlocks = buildJsonArray {
             add(buildJsonObject {
@@ -1336,6 +1421,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         activePromptJob = job
+        viewModelScope.launch { settingsRepo.setLastSessionId(sessionId) }
         snapshotCurrentForegroundSession()
         publishActiveChatTabs()
     }
@@ -1346,6 +1432,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun cancelActiveTurnInternal() {
         acceptingStreamUpdates = false
+        currentStreamPhase = AgentStreamPhase.IDLE
         turnGeneration++
         activePromptJob?.cancel()
         activePromptJob = null
@@ -1359,7 +1446,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         settleTurnState(finalTaskStatus = "cancelled")
         snapshotCurrentForegroundSession()
         publishActiveChatTabs()
-        updateForegroundServiceState()
+        syncLiveNotification(force = true)
     }
 
     fun sendQueuedMessageNow(id: String) {
@@ -1392,6 +1479,58 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         acpPermissionReply(request.rpcId, optionId)
         _uiState.update { state ->
             state.copy(permissionQueue = state.permissionQueue.filterNot { it.rpcId == request.rpcId })
+        }
+        syncAttentionNotificationAfterResolve()
+        syncLiveNotification(force = true)
+    }
+
+    private fun shouldNotifyAttention(): Boolean {
+        val prefs = _uiState.value.preferences
+        return (prefs?.notifyPermissionAndInput ?: true) &&
+            (!(prefs?.notifyOnlyInBackground ?: false) || !isAppInForeground)
+    }
+
+    private fun shouldNotifyDone(): Boolean {
+        val prefs = _uiState.value.preferences
+        return (prefs?.notifyOnDone ?: true) &&
+            (!(prefs?.notifyOnlyInBackground ?: false) || !isAppInForeground)
+    }
+
+    private fun syncAttentionNotificationAfterResolve() {
+        if (!shouldNotifyAttention()) {
+            AgentForegroundService.clearAttention(getApplication())
+            return
+        }
+        val state = _uiState.value
+        val nextPerm = state.permissionQueue.firstOrNull()
+        val nextElic = state.elicitationQueue.firstOrNull()
+        when {
+            nextPerm != null -> {
+                val detail = formatToolTitleForDisplay(
+                    nextPerm.title,
+                    state.workspaceCwd,
+                    engineHomePath
+                ).ifBlank { nextPerm.title }
+                AgentForegroundService.notifyAttention(
+                    context = getApplication(),
+                    title = "Permission required",
+                    detail = detail,
+                    sessionId = nextPerm.sessionId.ifBlank { state.sessionId },
+                    silent = true,
+                    isPermission = true
+                )
+            }
+            nextElic != null -> {
+                AgentForegroundService.notifyAttention(
+                    context = getApplication(),
+                    title = "Input required",
+                    detail = nextElic.message.take(180),
+                    sessionId = nextElic.sessionId.ifBlank { state.sessionId },
+                    silent = true,
+                    isPermission = false
+                )
+            }
+            else -> AgentForegroundService.clearAttention(getApplication())
         }
     }
 
@@ -1436,7 +1575,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             turnGeneration = turnGeneration,
             promptJob = activePromptJob,
             hasUnreadUpdate = false,
-            updatedAtMs = System.currentTimeMillis()
+            updatedAtMs = System.currentTimeMillis(),
+            streamPhase = if (state.isStreaming) currentStreamPhase else AgentStreamPhase.IDLE
         )
     }
 
@@ -1473,12 +1613,222 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(activeChatTabs = tabs) }
     }
 
-    private fun updateForegroundServiceState() {
-        val anyRunning = _uiState.value.isStreaming || liveSessions.values.any { it.isStreaming }
-        if (anyRunning) {
-            AgentForegroundService.start(getApplication(), "Running task…")
+    private fun syncLiveNotification(force: Boolean = false) {
+        val state = _uiState.value
+        val app = getApplication<Application>()
+        if (state.preferences?.notifyLiveStatus == false) {
+            AgentForegroundService.stop(app)
+            return
+        }
+        val showStopAction = state.isStreaming || liveSessions.values.any { it.isStreaming }
+
+        // 1. Permission required
+        state.permissionQueue.firstOrNull()?.let { perm ->
+            val detail = formatToolTitleForDisplay(
+                perm.title,
+                state.workspaceCwd,
+                engineHomePath
+            ).ifBlank { perm.title }
+            AgentForegroundService.startOrUpdateLive(
+                context = app,
+                title = "Antigravity · Permission required",
+                detail = detail,
+                sessionId = perm.sessionId.ifBlank { state.sessionId },
+                indeterminate = false,
+                showStopAction = showStopAction,
+                force = force
+            )
+            return
+        }
+
+        // 2. Input / elicitation required
+        state.elicitationQueue.firstOrNull()?.let { elic ->
+            AgentForegroundService.startOrUpdateLive(
+                context = app,
+                title = "Antigravity · Input required",
+                detail = elic.message.take(140),
+                sessionId = elic.sessionId.ifBlank { state.sessionId },
+                indeterminate = false,
+                showStopAction = showStopAction,
+                force = force
+            )
+            return
+        }
+
+        // 3. Running tool call (foreground first, then background live sessions)
+        val fgRunningTools = state.runningTasks
+        val bgRunningEntries = liveSessions.values
+            .filter { it.sessionId != state.sessionId }
+            .mapNotNull { live ->
+                val running = live.messages.flatMap { it.toolCalls }
+                    .filter { it.status.lowercase() !in terminalTaskStatuses }
+                if (running.isNotEmpty()) live to running else null
+            }
+        val otherActiveCount = liveSessions.values.count {
+            it.sessionId != state.sessionId && it.isStreaming
+        }
+        if (fgRunningTools.isNotEmpty()) {
+            val latestTool = fgRunningTools.last()
+            val formatted = formatToolTitleForDisplay(latestTool.title, state.workspaceCwd, engineHomePath)
+                .ifBlank { latestTool.title.ifBlank { "Running tool…" } }
+            val planSteps = state.latestPlanSteps
+            val donePlan = planSteps.count { step ->
+                val lower = step.lowercase()
+                lower.startsWith("[completed]") || lower.startsWith("[done]")
+            }
+            val suffix = buildString {
+                if (fgRunningTools.size > 1) append(" (${fgRunningTools.size} active)")
+                if (otherActiveCount > 0) append(" · +$otherActiveCount chat${if (otherActiveCount == 1) "" else "s"}")
+            }
+            AgentForegroundService.startOrUpdateLive(
+                context = app,
+                title = "Antigravity · Doing task",
+                detail = formatted + suffix,
+                sessionId = state.sessionId,
+                progress = donePlan,
+                maxProgress = planSteps.size,
+                indeterminate = planSteps.isEmpty(),
+                force = force
+            )
+            return
+        }
+        bgRunningEntries.firstOrNull()?.let { (live, tools) ->
+            val latestTool = tools.last()
+            val formatted = formatToolTitleForDisplay(latestTool.title, live.workspaceCwd, engineHomePath)
+                .ifBlank { latestTool.title.ifBlank { "Running tool…" } }
+            AgentForegroundService.startOrUpdateLive(
+                context = app,
+                title = "Antigravity · Doing task",
+                detail = "${live.title}: $formatted",
+                sessionId = live.sessionId,
+                indeterminate = true,
+                force = force
+            )
+            return
+        }
+
+        // 4. Running subagent (foreground or background)
+        val fgSubagent = state.activeSubagents.firstOrNull { it.status.lowercase() !in terminalTaskStatuses }
+        if (fgSubagent != null) {
+            val label = fgSubagent.name.ifBlank { fgSubagent.role.ifBlank { "Subagent" } }
+            AgentForegroundService.startOrUpdateLive(
+                context = app,
+                title = "Antigravity · Running agent",
+                detail = label,
+                sessionId = state.sessionId,
+                indeterminate = true,
+                force = force
+            )
+            return
+        }
+        val bgSubagentEntry = liveSessions.values
+            .filter { it.sessionId != state.sessionId }
+            .firstNotNullOfOrNull { live ->
+                val sub = live.activeSubagents.firstOrNull { it.status.lowercase() !in terminalTaskStatuses }
+                if (sub != null) live to sub else null
+            }
+        if (bgSubagentEntry != null) {
+            val (live, sub) = bgSubagentEntry
+            val label = sub.name.ifBlank { sub.role.ifBlank { "Subagent" } }
+            AgentForegroundService.startOrUpdateLive(
+                context = app,
+                title = "Antigravity · Running agent",
+                detail = "${live.title}: $label",
+                sessionId = live.sessionId,
+                indeterminate = true,
+                force = force
+            )
+            return
+        }
+
+        // 5. Thinking phase
+        val fgLastAgent = state.messages.lastOrNull { it.role == MessageRole.AGENT }
+        val fgIsThinking = state.isStreaming && (
+            currentStreamPhase == AgentStreamPhase.THINKING ||
+                (fgLastAgent?.text.isNullOrBlank())
+            )
+        if (fgIsThinking) {
+            val thoughtSnippet = state.activeThinkingText
+                .lineSequence()
+                .map { it.trim() }
+                .lastOrNull { it.isNotBlank() }
+                ?.take(90)
+                ?: "Thinking…"
+            AgentForegroundService.startOrUpdateLive(
+                context = app,
+                title = "Antigravity · Thinking",
+                detail = thoughtSnippet,
+                sessionId = state.sessionId,
+                indeterminate = true,
+                force = force
+            )
+            return
+        }
+        val bgThinking = liveSessions.values.firstOrNull { live ->
+            live.sessionId != state.sessionId &&
+                live.isStreaming &&
+                (live.streamPhase == AgentStreamPhase.THINKING ||
+                    live.messages.lastOrNull { it.role == MessageRole.AGENT }?.text.isNullOrBlank())
+        }
+        if (bgThinking != null) {
+            val thoughtSnippet = bgThinking.messages
+                .lastOrNull { it.role == MessageRole.AGENT && it.thinking.isNotBlank() }
+                ?.thinking
+                ?.lineSequence()
+                ?.map { it.trim() }
+                ?.lastOrNull { it.isNotBlank() }
+                ?.take(90)
+                ?: "Thinking…"
+            AgentForegroundService.startOrUpdateLive(
+                context = app,
+                title = "Antigravity · Thinking",
+                detail = "${bgThinking.title}: $thoughtSnippet",
+                sessionId = bgThinking.sessionId,
+                indeterminate = true,
+                force = force
+            )
+            return
+        }
+
+        // 6. Responding phase
+        if (state.isStreaming) {
+            AgentForegroundService.startOrUpdateLive(
+                context = app,
+                title = "Antigravity · Responding",
+                detail = "Writing response…",
+                sessionId = state.sessionId,
+                indeterminate = true,
+                force = force
+            )
+            return
+        }
+        val bgResponding = liveSessions.values.firstOrNull {
+            it.sessionId != state.sessionId && it.isStreaming
+        }
+        if (bgResponding != null) {
+            AgentForegroundService.startOrUpdateLive(
+                context = app,
+                title = "Antigravity · Responding",
+                detail = "${bgResponding.title}: Writing response…",
+                sessionId = bgResponding.sessionId,
+                indeterminate = true,
+                force = force
+            )
+            return
+        }
+
+        // 7. Idle
+        AgentForegroundService.stop(app)
+    }
+
+    private fun extractReplySnippet(messages: List<ChatMessageUi>): String {
+        val lastAgent = messages.lastOrNull { it.role == MessageRole.AGENT && it.text.isNotBlank() }?.text
+            ?.trim()
+            ?.replace(Regex("\\s+"), " ")
+        return if (!lastAgent.isNullOrBlank()) {
+            lastAgent.take(140)
         } else {
-            AgentForegroundService.stop(getApplication())
+            "Task completed."
         }
     }
 
@@ -1541,15 +1891,28 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             acceptingStreamUpdates = false,
             promptJob = null,
             hasUnreadUpdate = true,
-            updatedAtMs = System.currentTimeMillis()
+            updatedAtMs = System.currentTimeMillis(),
+            streamPhase = AgentStreamPhase.IDLE
         )
         publishActiveChatTabs()
-        updateForegroundServiceState()
+        syncLiveNotification(force = true)
+        if (shouldNotifyDone()) {
+            AgentForegroundService.notifyDone(
+                context = getApplication(),
+                title = if (errorText == null) "Done · ${existing.title}" else "Task failed · ${existing.title}",
+                detail = errorText?.take(180) ?: extractReplySnippet(updatedMessages),
+                isError = errorText != null,
+                silent = isAppInForeground,
+                sessionId = sessionId
+            )
+        }
     }
 
-    fun switchToLiveSession(sessionId: String) {
+    fun switchToLiveSession(sessionId: String, snapshotCurrent: Boolean = true) {
         if (sessionId == _uiState.value.sessionId) return
-        snapshotCurrentForegroundSession()
+        if (snapshotCurrent) {
+            snapshotCurrentForegroundSession()
+        }
         val target = liveSessions[sessionId] ?: return
         val clearedTarget = target.copy(hasUnreadUpdate = false)
         liveSessions[sessionId] = clearedTarget
@@ -1561,6 +1924,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         activeUserMessageId = clearedTarget.activeUserMessageId
         acceptingStreamUpdates = clearedTarget.acceptingStreamUpdates
         turnGeneration = clearedTarget.turnGeneration
+        currentStreamPhase = if (clearedTarget.isStreaming) clearedTarget.streamPhase else AgentStreamPhase.IDLE
         btwJob?.cancel()
         btwJob = null
         btwSessionId = null
@@ -1582,6 +1946,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         publishActiveChatTabs()
+        viewModelScope.launch { settingsRepo.setLastSessionId(clearedTarget.sessionId) }
     }
 
     fun closeLiveSession(sessionId: String) {
@@ -1592,12 +1957,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             liveSessions.remove(sessionId)
             val fallback = liveSessions.values.maxByOrNull { it.updatedAtMs }
             if (fallback != null) {
-                switchToLiveSession(fallback.sessionId)
+                switchToLiveSession(fallback.sessionId, snapshotCurrent = false)
             } else {
                 activePromptJob = null
                 activeAgentMessageId = null
                 activeUserMessageId = null
                 acceptingStreamUpdates = false
+                currentStreamPhase = AgentStreamPhase.IDLE
                 btwJob?.cancel()
                 btwJob = null
                 btwSessionId = null
@@ -1615,8 +1981,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 publishActiveChatTabs()
-                updateForegroundServiceState()
-                viewModelScope.launch {
+                syncLiveNotification(force = true)
+                viewModelScope.launch { settingsRepo.setLastSessionId("") }
+                sessionCreateJob?.cancel()
+                sessionCreateJob = viewModelScope.launch {
                     runCatching { createNewSession() }
                 }
             }
@@ -1632,16 +2000,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             publishActiveChatTabs()
-            updateForegroundServiceState()
+            syncLiveNotification(force = true)
         }
     }
 
     fun startFreshChat() {
+        val cur = _uiState.value
+        if (cur.messages.isEmpty() && !cur.isStreaming && cur.sessionId != null) {
+            return
+        }
         snapshotCurrentForegroundSession()
         sessionLoadJob?.cancel()
+        sessionCreateJob?.cancel()
         loadingSessionId = null
         activePromptJob = null
         acceptingStreamUpdates = false
+        currentStreamPhase = AgentStreamPhase.IDLE
         turnGeneration = 0L
         activeAgentMessageId = null
         activeUserMessageId = null
@@ -1662,7 +2036,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         publishActiveChatTabs()
-        viewModelScope.launch {
+        viewModelScope.launch { settingsRepo.setLastSessionId("") }
+        sessionCreateJob = viewModelScope.launch {
             runCatching { createNewSession() }
         }
     }
@@ -1692,22 +2067,39 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             MessageRole.SYSTEM -> return
         }
 
+        val previousSessionId = _uiState.value.sessionId
         if (_uiState.value.isStreaming || activePromptJob?.isActive == true) {
             cancelActiveTurnInternal()
+        }
+        if (!previousSessionId.isNullOrBlank()) {
+            liveSessions.remove(previousSessionId)
+            viewModelScope.launch {
+                settingsRepo.addHiddenSessionId(previousSessionId)
+            }
         }
 
         val remaining = currentMsgs.take(cutIndex)
         activeAgentMessageId = null
         activeUserMessageId = null
+        acceptingStreamUpdates = false
+        currentStreamPhase = AgentStreamPhase.IDLE
         _uiState.update { state ->
             state.copy(
+                sessionId = null,
                 messages = remaining,
                 composerText = if (restoredPrompt.isNotBlank()) restoredPrompt else state.composerText,
                 isStreaming = false,
                 activeSubagents = emptyList(),
-                statusBanner = null
+                statusBanner = null,
+                savedSessions = if (!previousSessionId.isNullOrBlank()) {
+                    state.savedSessions.filterNot { it.id == previousSessionId }
+                } else {
+                    state.savedSessions
+                }
             )
         }
+        publishActiveChatTabs()
+        syncLiveNotification(force = true)
 
         if (_uiState.value.connectionState == BridgeConnectionState.CONNECTED) {
             val priorTranscript = remaining
@@ -1717,15 +2109,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     val role = if (m.role == MessageRole.USER) "User" else "Assistant"
                     "$role: ${m.text.take(600)}"
                 }
-            viewModelScope.launch {
+            sessionCreateJob?.cancel()
+            sessionCreateJob = viewModelScope.launch {
                 runCatching {
                     createNewSession(priorContext = priorTranscript.takeIf { it.isNotBlank() })
+                    if (_uiState.value.messages.isNotEmpty()) {
+                        _uiState.value.sessionId?.let { newSid ->
+                            settingsRepo.setLastSessionId(newSid)
+                        }
+                        snapshotCurrentForegroundSession()
+                        publishActiveChatTabs()
+                    }
                 }
             }
         }
     }
 
     fun forkConversation() {
+        snapshotCurrentForegroundSession()
         if (_uiState.value.isStreaming || activePromptJob?.isActive == true) {
             cancelActiveTurnInternal()
         }
@@ -1734,18 +2135,29 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             .joinToString("\n\n") { m ->
                 "${if (m.role == MessageRole.USER) "User" else "Assistant"}: ${m.text.take(600)}"
             }
+        activePromptJob = null
+        acceptingStreamUpdates = false
+        currentStreamPhase = AgentStreamPhase.IDLE
+        turnGeneration = 0L
+        activeAgentMessageId = null
+        activeUserMessageId = null
         _uiState.update {
             it.copy(
+                sessionId = null,
                 messages = listOf(
                     ChatMessageUi(
                         role = MessageRole.SYSTEM,
                         text = "Branched conversation into a new parallel session."
                     )
                 ),
+                queuedMessages = emptyList(),
+                activeSubagents = emptyList(),
                 isStreaming = false
             )
         }
-        viewModelScope.launch {
+        publishActiveChatTabs()
+        sessionCreateJob?.cancel()
+        sessionCreateJob = viewModelScope.launch {
             runCatching {
                 createNewSession()
                 if (transcript.isNotBlank()) {
@@ -1755,12 +2167,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadSavedSession(sessionId: String) {
+    fun loadSavedSession(sessionId: String, fallbackToNewOnFailure: Boolean = false) {
         if (sessionId == _uiState.value.sessionId) return
         if (liveSessions.containsKey(sessionId)) {
             switchToLiveSession(sessionId)
             return
         }
+        val previousSessionId = _uiState.value.sessionId
         val cwd = _uiState.value.savedSessions
             .firstOrNull { it.id == sessionId }
             ?.cwd
@@ -1769,7 +2182,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         snapshotCurrentForegroundSession()
         turnGeneration = 0L
         acceptingStreamUpdates = false
+        currentStreamPhase = AgentStreamPhase.IDLE
         sessionLoadJob?.cancel()
+        sessionCreateJob?.cancel()
         activePromptJob = null
         activeAgentMessageId = null
         activeUserMessageId = null
@@ -1838,17 +2253,29 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     refreshQuota()
+                    refreshSessions()
                     refreshOrchestratorConfig()
+                    val resolvedSid = parsed.sessionId.ifBlank { sessionId }
+                    settingsRepo.setLastSessionId(resolvedSid)
                     snapshotCurrentForegroundSession()
                     publishActiveChatTabs()
                 }.onFailure { err ->
                     activeAgentMessageId = null
                     activeUserMessageId = null
-                    _uiState.update {
-                        it.copy(
-                            isStreaming = false,
-                            statusBanner = "Could not load session: ${err.message}"
-                        )
+                    if (fallbackToNewOnFailure) {
+                        settingsRepo.setLastSessionId("")
+                        _uiState.update { it.copy(isStreaming = false, statusBanner = null) }
+                        runCatching { createNewSession() }
+                    } else {
+                        if (_uiState.value.sessionId == null && previousSessionId != null && liveSessions.containsKey(previousSessionId)) {
+                            switchToLiveSession(previousSessionId, snapshotCurrent = false)
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isStreaming = false,
+                                statusBanner = "Could not load session: ${err.message}"
+                            )
+                        }
                     }
                 }
             } finally {
@@ -1873,6 +2300,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         it.kind == "allow_always" || it.kind == "allow_once" || !it.kind.startsWith("reject")
                     }?.optionId
                     acpPermissionReply(req.rpcId, optId)
+                }
+                if (queued.isNotEmpty()) {
+                    syncAttentionNotificationAfterResolve()
+                    syncLiveNotification(force = true)
                 }
             }
         }
@@ -2057,6 +2488,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (supportsLogout) acpRequest(method = "logout", params = buildJsonObject { })
             }
             settingsRepo.setGeminiApiKey("")
+            settingsRepo.setLastSessionId("")
             localAcpClient.setEnvOverrides(mapOf("GEMINI_API_KEY" to ""))
             if (standalone) {
                 engineManager.setModelProviderGemini(false)
@@ -2593,6 +3025,35 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setThemeMode(mode) }
     }
 
+    fun setNotifyLiveStatus(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setNotifyLiveStatus(enabled)
+            syncLiveNotification(force = true)
+        }
+    }
+
+    fun setNotifyPermissionAndInput(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setNotifyPermissionAndInput(enabled)
+            if (!enabled) {
+                AgentForegroundService.clearAttention(getApplication())
+            }
+        }
+    }
+
+    fun setNotifyOnDone(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setNotifyOnDone(enabled)
+            if (!enabled) {
+                AgentForegroundService.clearDone(getApplication())
+            }
+        }
+    }
+
+    fun setNotifyOnlyInBackground(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setNotifyOnlyInBackground(enabled) }
+    }
+
     fun testConnection(profile: ConnectionProfile) {
         if (profile.isStandalone) {
             val arch = engineManager.detectArch()
@@ -2885,13 +3346,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     val newText = msg.text + event.text
                     msg.copy(text = newText, isStreaming = loadingSessionId == null)
                 }
-                if (loadingSessionId == null) maybeCaptureArtifact()
+                if (loadingSessionId == null) {
+                    currentStreamPhase = AgentStreamPhase.RESPONDING
+                    syncLiveNotification()
+                    maybeCaptureArtifact()
+                }
             }
             is AcpSessionEvent.AgentThoughtChunk -> {
                 if (!acceptingStreamUpdates && loadingSessionId == null) return
                 activeUserMessageId = null
                 updateActiveAgentMessage { msg ->
                     msg.copy(thinking = msg.thinking + event.text, isStreaming = loadingSessionId == null)
+                }
+                if (loadingSessionId == null) {
+                    currentStreamPhase = AgentStreamPhase.THINKING
+                    syncLiveNotification()
                 }
             }
             is AcpSessionEvent.ToolCallEvent -> {
@@ -2926,12 +3395,23 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     msg.copy(toolCalls = updatedList, isStreaming = loadingSessionId == null)
                 }
+                if (loadingSessionId == null) {
+                    currentStreamPhase = if (event.status.lowercase() !in terminalTaskStatuses) {
+                        AgentStreamPhase.TOOL
+                    } else {
+                        AgentStreamPhase.THINKING
+                    }
+                    syncLiveNotification(force = true)
+                }
             }
             is AcpSessionEvent.PlanUpdate -> {
                 if (!acceptingStreamUpdates && loadingSessionId == null) return
                 activeUserMessageId = null
                 updateActiveAgentMessage { msg ->
                     msg.copy(planSteps = event.entries, isStreaming = loadingSessionId == null)
+                }
+                if (loadingSessionId == null) {
+                    syncLiveNotification()
                 }
             }
             is AcpSessionEvent.SubagentUpdate -> {
@@ -2954,6 +3434,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     state.copy(activeSubagents = merged)
+                }
+                if (loadingSessionId == null) {
+                    syncLiveNotification(force = true)
                 }
             }
             is AcpSessionEvent.ModeUpdate -> {
@@ -3011,7 +3494,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     activeAgentMessageId = agentId,
                     isStreaming = true,
                     hasUnreadUpdate = true,
-                    updatedAtMs = System.currentTimeMillis()
+                    updatedAtMs = System.currentTimeMillis(),
+                    streamPhase = AgentStreamPhase.RESPONDING
                 )
             }
             is AcpSessionEvent.AgentThoughtChunk -> {
@@ -3025,7 +3509,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         if (m.id == targetId) m.copy(thinking = m.thinking + event.text, isStreaming = true) else m
                     } to targetId
                 }
-                existing.copy(messages = msgs, activeAgentMessageId = agentId, isStreaming = true)
+                existing.copy(
+                    messages = msgs,
+                    activeAgentMessageId = agentId,
+                    isStreaming = true,
+                    streamPhase = AgentStreamPhase.THINKING
+                )
             }
             is AcpSessionEvent.ToolCallEvent -> {
                 if (!existing.acceptingStreamUpdates) return
@@ -3073,7 +3562,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     activeAgentMessageId = agentId,
                     isStreaming = true,
                     hasUnreadUpdate = true,
-                    updatedAtMs = System.currentTimeMillis()
+                    updatedAtMs = System.currentTimeMillis(),
+                    streamPhase = if (event.status.lowercase() !in terminalTaskStatuses) {
+                        AgentStreamPhase.TOOL
+                    } else {
+                        AgentStreamPhase.THINKING
+                    }
                 )
             }
             is AcpSessionEvent.PlanUpdate -> {
@@ -3115,6 +3609,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         liveSessions[sid] = updated
         if (shouldPublish) publishActiveChatTabs()
+        if (event is AcpSessionEvent.ToolCallEvent ||
+            event is AcpSessionEvent.SubagentUpdate ||
+            event is AcpSessionEvent.AgentThoughtChunk ||
+            event is AcpSessionEvent.AgentMessageChunk
+        ) {
+            syncLiveNotification(force = event is AcpSessionEvent.ToolCallEvent || event is AcpSessionEvent.SubagentUpdate)
+        }
     }
 
     private fun updateActiveAgentMessage(transform: (ChatMessageUi) -> ChatMessageUi) {
@@ -3204,7 +3705,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun finalizeAgentTurn() {
         acceptingStreamUpdates = false
+        currentStreamPhase = AgentStreamPhase.IDLE
         activePromptJob = null
+        val finishedSessionId = _uiState.value.sessionId
         val nextQueued = _uiState.value.queuedMessages.firstOrNull()
         settleTurnState(finalTaskStatus = "completed", popNextQueued = nextQueued != null)
         snapshotCurrentForegroundSession()
@@ -3214,23 +3717,57 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (nextQueued != null) {
             sendPrompt(overridePrompt = nextQueued.text, overrideAttachments = nextQueued.attachments)
         } else {
-            updateForegroundServiceState()
+            syncLiveNotification(force = true)
+            if (shouldNotifyDone()) {
+                val state = _uiState.value
+                val chatTitle = deriveSessionTitle(
+                    state.messages,
+                    state.savedSessions.firstOrNull { it.id == finishedSessionId }?.title
+                )
+                AgentForegroundService.notifyDone(
+                    context = getApplication(),
+                    title = "Done · $chatTitle",
+                    detail = extractReplySnippet(state.messages),
+                    isError = false,
+                    silent = isAppInForeground,
+                    sessionId = finishedSessionId
+                )
+            }
         }
     }
 
     private fun appendAgentError(errorText: String) {
         acceptingStreamUpdates = false
+        currentStreamPhase = AgentStreamPhase.IDLE
         activePromptJob = null
+        val finishedSessionId = _uiState.value.sessionId
         settleTurnState(finalTaskStatus = "failed", errorText = errorText)
         snapshotCurrentForegroundSession()
         publishActiveChatTabs()
-        updateForegroundServiceState()
+        syncLiveNotification(force = true)
+        if (shouldNotifyDone()) {
+            val state = _uiState.value
+            val chatTitle = deriveSessionTitle(
+                state.messages,
+                state.savedSessions.firstOrNull { it.id == finishedSessionId }?.title
+            )
+            AgentForegroundService.notifyDone(
+                context = getApplication(),
+                title = "Task failed · $chatTitle",
+                detail = errorText.take(180),
+                isError = true,
+                silent = isAppInForeground,
+                sessionId = finishedSessionId
+            )
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
         btwJob?.cancel()
+        sessionCreateJob?.cancel()
         clearAllLiveSessions(sendCancel = false)
+        AgentForegroundService.clearAttention(getApplication())
         AgentForegroundService.stop(getApplication())
         loginRunner.cancel()
         runCatching {

@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.hambalapps.agymobile.ui.chat.ArtifactUi
+import com.hambalapps.agymobile.ui.chat.FilePathReference
 import com.hambalapps.agymobile.ui.chat.MarkdownText
 import com.hambalapps.agymobile.ui.theme.M3ExpressiveShape
 
@@ -29,7 +30,8 @@ fun ArtifactReviewSheet(
     artifacts: List<ArtifactUi>,
     selectedArtifactId: String?,
     onDecision: (artifactId: String, approved: Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onFileLinkClick: ((FilePathReference) -> Unit)? = null
 ) {
     val active = artifacts.firstOrNull { it.id == selectedArtifactId } ?: artifacts.lastOrNull()
 
@@ -74,6 +76,7 @@ fun ArtifactReviewSheet(
                 ) {
                     MarkdownText(
                         markdown = active.markdown,
+                        onFileLinkClick = onFileLinkClick,
                         modifier = Modifier
                             .verticalScroll(rememberScrollState())
                             .padding(16.dp)

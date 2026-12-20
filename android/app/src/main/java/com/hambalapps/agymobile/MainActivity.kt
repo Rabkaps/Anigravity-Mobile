@@ -23,6 +23,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -30,15 +32,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.hambalapps.agymobile.data.engine.AgentForegroundService
 import com.hambalapps.agymobile.ui.chat.ChatScreen
 import com.hambalapps.agymobile.ui.chat.ChatViewModel
 import com.hambalapps.agymobile.ui.chat.PendingAttachmentUi
@@ -55,9 +57,21 @@ import java.io.FileOutputStream
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private val pendingNotificationSessionId = mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(AgentForegroundService.EXTRA_SESSION_ID)?.let { sid ->
+            pendingNotificationSessionId.value = sid
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        pendingNotificationSessionId.value =
+            intent?.getStringExtra(AgentForegroundService.EXTRA_SESSION_ID)
 
         setContent {
             val chatViewModel: ChatViewModel = viewModel()
@@ -143,6 +157,39 @@ class MainActivity : ComponentActivity() {
                 contract = ActivityResultContracts.RequestMultiplePermissions()
             ) { _ -> }
 
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { _ -> }
+
+            val safeUriHandler = remember {
+                object : UriHandler {
+                    override fun openUri(uri: String) {
+                        val trimmed = uri.trim()
+                        if (trimmed.isEmpty()) return
+                        val normalized = if (trimmed.startsWith("www.", ignoreCase = true)) {
+                            "https://$trimmed"
+                        } else {
+                            trimmed
+                        }
+                        val opened = runCatching {
+                            val parsed = Uri.parse(normalized)
+                            val scheme = parsed.scheme?.lowercase().orEmpty()
+                            val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                                if (scheme == "http" || scheme == "https") {
+                                    addCategory(Intent.CATEGORY_BROWSABLE)
+                                }
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            true
+                        }.getOrDefault(false)
+                        if (!opened) {
+                            Toast.makeText(this@MainActivity, "Unable to open link", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+
             fun requestAllFilesAccessIfNeeded() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     if (!Environment.isExternalStorageManager()) {
@@ -205,6 +252,36 @@ class MainActivity : ComponentActivity() {
                     hasPromptedAllFilesAccess = true
                     requestAllFilesAccessIfNeeded()
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPromptedNotifications) {
+                    val hasNotif = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!hasNotif) {
+                        hasPromptedNotifications = true
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+            }
+
+            DisposableEffect(lifecycle, chatViewModel) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_START -> chatViewModel.setAppInForeground(true)
+                        Lifecycle.Event.ON_STOP -> chatViewModel.setAppInForeground(false)
+                        else -> Unit
+                    }
+                }
+                lifecycle.addObserver(observer)
+                onDispose { lifecycle.removeObserver(observer) }
+            }
+
+            val tappedSessionId = pendingNotificationSessionId.value
+            LaunchedEffect(tappedSessionId, chatViewModel) {
+                if (!tappedSessionId.isNullOrBlank()) {
+                    chatViewModel.handleNotificationTap(tappedSessionId)
+                    pendingNotificationSessionId.value = null
+                }
             }
 
             LaunchedEffect(chatViewModel) {
@@ -251,17 +328,19 @@ class MainActivity : ComponentActivity() {
                 solarLocation = solarLocation,
                 solarEpochMillis = solarEpochMillis
             ) {
-                ChatScreen(
-                    state = state,
-                    viewModel = chatViewModel,
-                    onRequestVoice = { launchVoiceDictation() },
-                    onAttachImages = { imagePickerLauncher.launch("image/*") },
-                    onAttachFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
-                    onPickSystemFolder = { onPicked ->
-                        pendingFolderCallback = onPicked
-                        folderPickerLauncher.launch(null)
-                    }
-                )
+                CompositionLocalProvider(LocalUriHandler provides safeUriHandler) {
+                    ChatScreen(
+                        state = state,
+                        viewModel = chatViewModel,
+                        onRequestVoice = { launchVoiceDictation() },
+                        onAttachImages = { imagePickerLauncher.launch("image/*") },
+                        onAttachFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
+                        onPickSystemFolder = { onPicked ->
+                            pendingFolderCallback = onPicked
+                            folderPickerLauncher.launch(null)
+                        }
+                    )
+                }
             }
         }
     }
@@ -430,5 +509,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         @Volatile
         private var hasPromptedAllFilesAccess = false
+
+        @Volatile
+        private var hasPromptedNotifications = false
     }
 }

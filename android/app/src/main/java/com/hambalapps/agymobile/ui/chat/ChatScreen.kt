@@ -166,6 +166,8 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var previewFileRef by remember { mutableStateOf<FilePathReference?>(null) }
+    val sessionScrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
+    var restoredForSessionId by remember { mutableStateOf<String?>(null) }
 
     val showSlashPalette = remember(state.composerText) {
         state.composerText.startsWith("/") && !state.composerText.contains(' ')
@@ -206,14 +208,43 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(state.sessionId, state.messages.isNotEmpty()) {
+        val sid = state.sessionId
+        if (sid == null) {
+            restoredForSessionId = null
+            return@LaunchedEffect
+        }
+        if (state.messages.isEmpty()) return@LaunchedEffect
+        if (restoredForSessionId != sid) {
+            val saved = sessionScrollPositions[sid]
+            if (saved != null && saved.first in state.messages.indices) {
+                listState.scrollToItem(saved.first, saved.second)
+            } else {
+                listState.scrollToItem(state.messages.lastIndex, Int.MAX_VALUE)
+            }
+            restoredForSessionId = sid
+        }
+    }
+
+    LaunchedEffect(state.sessionId, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
+        val sid = state.sessionId
+        if (sid != null && sid == restoredForSessionId && state.messages.isNotEmpty()) {
+            sessionScrollPositions[sid] = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }
+    }
+
     LaunchedEffect(state.messages.size) {
-        if (isNearBottom && state.messages.isNotEmpty()) {
+        if (restoredForSessionId == state.sessionId && isNearBottom && state.messages.isNotEmpty()) {
             listState.animateScrollToItem(state.messages.lastIndex)
         }
     }
 
     LaunchedEffect(state.messages.lastOrNull()?.text?.length) {
-        if (isNearBottom && state.messages.isNotEmpty() && state.messages.lastOrNull()?.isStreaming == true) {
+        if (restoredForSessionId == state.sessionId &&
+            isNearBottom &&
+            state.messages.isNotEmpty() &&
+            state.messages.lastOrNull()?.isStreaming == true
+        ) {
             listState.scrollToItem(state.messages.lastIndex, Int.MAX_VALUE)
         }
     }
@@ -255,7 +286,7 @@ fun ChatScreen(
                 onForkChat = viewModel::forkConversation,
                 onSelectProfile = viewModel::selectProfile,
                 onChangeWorkspace = viewModel::changeWorkspaceCwd,
-                onLoadSession = viewModel::loadSavedSession,
+                onLoadSession = { viewModel.loadSavedSession(it) },
                 onOpenSheet = viewModel::openSheet,
                 onOpenTerminal = viewModel::openTerminalSheet,
                 onCloseDrawer = { scope.launch { drawerState.close() } },
@@ -270,7 +301,7 @@ fun ChatScreen(
                 onPickSystemFolder = onPickSystemFolder,
                 currentSessionId = state.sessionId,
                 activeChatTabs = state.activeChatTabs,
-                onSwitchLiveSession = viewModel::switchToLiveSession,
+                onSwitchLiveSession = { viewModel.switchToLiveSession(it) },
                 onCloseLiveSession = viewModel::closeLiveSession
             )
         }
@@ -554,7 +585,8 @@ fun ChatScreen(
             artifacts = state.artifacts,
             selectedArtifactId = state.selectedArtifactId,
             onDecision = viewModel::approveArtifact,
-            onDismiss = viewModel::closeSheet
+            onDismiss = viewModel::closeSheet,
+            onFileLinkClick = { previewFileRef = it }
         )
         ActiveSheet.AGENTS_MCP -> AgentsAndMcpSheet(
             health = state.health,
@@ -625,6 +657,10 @@ fun ChatScreen(
             onToggleAmoled = viewModel::setAmoledDark,
             onToggleDynamicColor = viewModel::setDynamicColor,
             onSelectThemeMode = viewModel::setThemeMode,
+            onToggleNotifyLiveStatus = viewModel::setNotifyLiveStatus,
+            onToggleNotifyPermissionAndInput = viewModel::setNotifyPermissionAndInput,
+            onToggleNotifyOnDone = viewModel::setNotifyOnDone,
+            onToggleNotifyOnlyInBackground = viewModel::setNotifyOnlyInBackground,
             onDismiss = viewModel::closeSheet
         )
         ActiveSheet.NONE -> Unit
@@ -1160,8 +1196,12 @@ internal fun MessageBubbleItem(
                             }
                         }
                         SelectionContainer {
+                            val linkColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            val linkedText = remember(message.text, linkColor) {
+                                linkifyPlainText(message.text, linkColor)
+                            }
                             Text(
-                                text = message.text,
+                                text = linkedText,
                                 style = MaterialTheme.typography.bodyLarge.copy(
                                     textDirection = detectTextDirection(message.text)
                                 )
@@ -1214,8 +1254,13 @@ internal fun MessageBubbleItem(
                             ) {
                                 Text("Agent Plan", style = MaterialTheme.typography.labelLarge)
                                 message.planSteps.forEach { step ->
+                                    val linkColor = MaterialTheme.colorScheme.primary
+                                    val lineText = "• $step"
+                                    val linkedStep = remember(lineText, linkColor) {
+                                        linkifyPlainText(lineText, linkColor)
+                                    }
                                     Text(
-                                        text = "• $step",
+                                        text = linkedStep,
                                         style = MaterialTheme.typography.bodyMedium.copy(
                                             textDirection = detectTextDirection(step)
                                         ),
@@ -1369,8 +1414,12 @@ private fun ThinkingPill(thinkingText: String) {
                 exit = fadeOut() + shrinkVertically(M3ExpressiveMotion.adaptiveSpatialFast())
             ) {
                 SelectionContainer {
+                    val linkColor = MaterialTheme.colorScheme.primary
+                    val linkedThinking = remember(thinkingText, linkColor) {
+                        linkifyPlainText(thinkingText, linkColor)
+                    }
                     Text(
-                        text = thinkingText,
+                        text = linkedThinking,
                         style = MaterialTheme.typography.bodyMedium.copy(
                             textDirection = detectTextDirection(thinkingText)
                         ),

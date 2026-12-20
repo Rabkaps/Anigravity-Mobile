@@ -1,5 +1,7 @@
 package com.hambalapps.agymobile.ui.settings
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.hambalapps.agymobile.data.local.AppPreferences
 import com.hambalapps.agymobile.data.local.ConnectionProfile
@@ -64,8 +67,13 @@ fun ConnectionSettingsSheet(
     onToggleAmoled: (Boolean) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
     onSelectThemeMode: (String) -> Unit = {},
+    onToggleNotifyLiveStatus: (Boolean) -> Unit = {},
+    onToggleNotifyPermissionAndInput: (Boolean) -> Unit = {},
+    onToggleNotifyOnDone: (Boolean) -> Unit = {},
+    onToggleNotifyOnlyInBackground: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val active = preferences?.activeProfile
     var editingId by remember(active?.id) { mutableStateOf(active?.id ?: "local-standalone") }
     var name by remember(active?.id) { mutableStateOf(active?.name ?: "Standalone Engine (Built-in)") }
@@ -272,6 +280,107 @@ fun ConnectionSettingsSheet(
                             checked = preferences?.amoledDark ?: false,
                             onCheckedChange = onToggleAmoled
                         )
+                    }
+                }
+            }
+
+            // Notification Controls
+            Surface(
+                shape = M3ExpressiveShape.Large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Notifications", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Live Status Notification", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Show ongoing thinking, task progress, and Stop action",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences?.notifyLiveStatus ?: true,
+                            onCheckedChange = onToggleNotifyLiveStatus
+                        )
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Permission & Input Alerts", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Alert with Allow/Deny actions when agent waits on you",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences?.notifyPermissionAndInput ?: true,
+                            onCheckedChange = onToggleNotifyPermissionAndInput
+                        )
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Task Completed Alerts", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Notify when an agent turn finishes or fails",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences?.notifyOnDone ?: true,
+                            onCheckedChange = onToggleNotifyOnDone
+                        )
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Alert Only in Background", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Suppress completion & permission alerts while app is open",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences?.notifyOnlyInBackground ?: false,
+                            onCheckedChange = onToggleNotifyOnlyInBackground
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                                context.startActivity(intent)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 44.dp),
+                        shape = M3ExpressiveShape.Full
+                    ) {
+                        Text("System Notification Settings")
                     }
                 }
             }

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -64,7 +65,13 @@ data class AppPreferences(
     val geminiApiKey: String = "",
     val projects: List<LocalProject> = emptyList(),
     val activeProjectId: String = "",
-    val themeMode: String = "system"
+    val themeMode: String = "system",
+    val hiddenSessionIds: Set<String> = emptySet(),
+    val notifyLiveStatus: Boolean = true,
+    val notifyPermissionAndInput: Boolean = true,
+    val notifyOnDone: Boolean = true,
+    val notifyOnlyInBackground: Boolean = false,
+    val lastSessionId: String = ""
 ) {
     val activeProfile: ConnectionProfile
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
@@ -89,6 +96,12 @@ class SettingsRepository(private val context: Context) {
         val PROJECTS = stringPreferencesKey("local_projects_json")
         val ACTIVE_PROJECT_ID = stringPreferencesKey("active_project_id")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val HIDDEN_SESSION_IDS = stringSetPreferencesKey("hidden_session_ids")
+        val NOTIFY_LIVE_STATUS = booleanPreferencesKey("notify_live_status")
+        val NOTIFY_PERMISSION_INPUT = booleanPreferencesKey("notify_permission_input")
+        val NOTIFY_ON_DONE = booleanPreferencesKey("notify_on_done")
+        val NOTIFY_ONLY_BACKGROUND = booleanPreferencesKey("notify_only_background")
+        val LAST_SESSION_ID = stringPreferencesKey("last_session_id")
     }
 
     private val standaloneDefaultCwd = "${context.filesDir.absolutePath}/engine/home"
@@ -148,7 +161,13 @@ class SettingsRepository(private val context: Context) {
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
             projects = decodedProjects,
             activeProjectId = activeProjId,
-            themeMode = prefs[Keys.THEME_MODE] ?: "system"
+            themeMode = prefs[Keys.THEME_MODE] ?: "system",
+            hiddenSessionIds = prefs[Keys.HIDDEN_SESSION_IDS] ?: emptySet(),
+            notifyLiveStatus = prefs[Keys.NOTIFY_LIVE_STATUS] ?: true,
+            notifyPermissionAndInput = prefs[Keys.NOTIFY_PERMISSION_INPUT] ?: true,
+            notifyOnDone = prefs[Keys.NOTIFY_ON_DONE] ?: true,
+            notifyOnlyInBackground = prefs[Keys.NOTIFY_ONLY_BACKGROUND] ?: false,
+            lastSessionId = prefs[Keys.LAST_SESSION_ID] ?: ""
         )
     }
 
@@ -254,5 +273,42 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setActiveProject(projectId: String) {
         context.dataStore.edit { prefs -> prefs[Keys.ACTIVE_PROJECT_ID] = projectId }
+    }
+
+    suspend fun addHiddenSessionId(sessionId: String) {
+        val clean = sessionId.trim()
+        if (clean.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.HIDDEN_SESSION_IDS] ?: emptySet()
+            if (clean in current) return@edit
+            val updated = (current + clean).let { set ->
+                if (set.size > 500) set.toList().takeLast(500).toSet() else set
+            }
+            prefs[Keys.HIDDEN_SESSION_IDS] = updated
+        }
+    }
+
+    suspend fun setNotifyLiveStatus(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.NOTIFY_LIVE_STATUS] = enabled }
+    }
+
+    suspend fun setNotifyPermissionAndInput(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.NOTIFY_PERMISSION_INPUT] = enabled }
+    }
+
+    suspend fun setNotifyOnDone(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.NOTIFY_ON_DONE] = enabled }
+    }
+
+    suspend fun setNotifyOnlyInBackground(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.NOTIFY_ONLY_BACKGROUND] = enabled }
+    }
+
+    suspend fun setLastSessionId(sessionId: String) {
+        val clean = sessionId.trim()
+        context.dataStore.edit { prefs ->
+            if (clean.isEmpty()) prefs.remove(Keys.LAST_SESSION_ID)
+            else prefs[Keys.LAST_SESSION_ID] = clean
+        }
     }
 }
