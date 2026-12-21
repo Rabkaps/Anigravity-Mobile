@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -903,6 +904,16 @@ fun SessionsSidebarBody(
                 onClick = {
                     onCloseDrawer()
                     onOpenSheet(ActiveSheet.SETTINGS)
+                },
+                shape = M3ExpressiveShape.Full
+            )
+            NavigationDrawerItem(
+                icon = { Icon(Icons.Rounded.Info, contentDescription = null) },
+                label = { Text("About") },
+                selected = false,
+                onClick = {
+                    onCloseDrawer()
+                    onOpenSheet(ActiveSheet.ABOUT)
                 },
                 shape = M3ExpressiveShape.Full
             )

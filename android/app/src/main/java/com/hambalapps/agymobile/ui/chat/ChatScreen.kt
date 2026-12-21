@@ -144,6 +144,7 @@ import com.hambalapps.agymobile.ui.desktop.WindowLayoutTier
 import com.hambalapps.agymobile.ui.desktop.rememberDesktopEnvironmentInfo
 import com.hambalapps.agymobile.ui.desktop.resolveWindowLayoutTier
 import com.hambalapps.agymobile.ui.settings.ConnectionSettingsSheet
+import com.hambalapps.agymobile.ui.sheets.AboutSheet
 import com.hambalapps.agymobile.ui.sheets.AgentsAndMcpSheet
 import com.hambalapps.agymobile.ui.sheets.ArtifactReviewSheet
 import com.hambalapps.agymobile.ui.sheets.AuthSheet
@@ -807,6 +808,13 @@ fun ChatScreen(
             onToggleNotifyPermissionAndInput = viewModel::setNotifyPermissionAndInput,
             onToggleNotifyOnDone = viewModel::setNotifyOnDone,
             onToggleNotifyOnlyInBackground = viewModel::setNotifyOnlyInBackground,
+            onOpenAbout = { viewModel.openSheet(ActiveSheet.ABOUT) },
+            isDesktop = isDesktopDialogs,
+            onDismiss = viewModel::closeSheet
+        )
+        ActiveSheet.ABOUT -> AboutSheet(
+            state = state,
+            onOpenUrl = { url -> viewModel.openUrlInBrowser(url, force = true) },
             isDesktop = isDesktopDialogs,
             onDismiss = viewModel::closeSheet
         )

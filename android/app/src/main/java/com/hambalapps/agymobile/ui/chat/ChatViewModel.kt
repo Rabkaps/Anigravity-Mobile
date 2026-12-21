@@ -849,6 +849,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             LocalSheetTrigger.TERMINAL -> openTerminalSheet()
             LocalSheetTrigger.SETTINGS -> openSheet(ActiveSheet.SETTINGS)
+            LocalSheetTrigger.ABOUT -> openSheet(ActiveSheet.ABOUT)
         }
     }
 

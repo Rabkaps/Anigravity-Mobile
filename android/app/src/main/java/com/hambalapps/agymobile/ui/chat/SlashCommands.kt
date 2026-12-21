@@ -13,7 +13,8 @@ enum class LocalSheetTrigger {
     AGENTS_MCP,
     SESSIONS,
     TERMINAL,
-    SETTINGS
+    SETTINGS,
+    ABOUT
 }
 
 data class SlashCommandSpec(
@@ -212,6 +213,14 @@ object SlashCommandCatalog {
             category = "Utilities",
             description = "Start Android voice dictation into the composer",
             target = SlashCommandTarget.LOCAL_ACTION
+        ),
+        SlashCommandSpec(
+            command = "/about",
+            aliases = listOf("/version"),
+            category = "Utilities",
+            description = "View app version, runtime diagnostics, and project links",
+            target = SlashCommandTarget.LOCAL_SHEET,
+            sheetTrigger = LocalSheetTrigger.ABOUT
         ),
         SlashCommandSpec(
             command = "/logout",

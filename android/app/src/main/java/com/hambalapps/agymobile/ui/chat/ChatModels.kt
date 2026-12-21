@@ -86,7 +86,8 @@ enum class ActiveSheet {
     ARTIFACT,
     AGENTS_MCP,
     TERMINAL,
-    SETTINGS
+    SETTINGS,
+    ABOUT
 }
 
 enum class RightDrawerTab {
