@@ -28,6 +28,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -35,6 +36,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
 import java.net.URLDecoder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.KeyStore
@@ -48,13 +51,370 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
+import org.tukaani.xz.XZInputStream
 
 data class EngineArch(
     val abi: String,
     val agyManifest: String,
     val termuxBootstrapArch: String,
-    val isStaticBinary: Boolean
+    val isStaticBinary: Boolean,
+    val requiresGlibc: Boolean = false
 )
+
+internal enum class AgyBinaryMode {
+    STATIC,
+    BIONIC,
+    GLIBC
+}
+
+internal val REQUIRED_GLIBC_LIBS = listOf(
+    "ld-linux-x86-64.so.2",
+    "libc.so.6",
+    "libm.so.6",
+    "libdl.so.2",
+    "libpthread.so.0",
+    "librt.so.1",
+    "libresolv.so.2"
+)
+
+private const val TERMUX_GLIBC_LIB_PREFIX = "data/data/com.termux/files/usr/glibc/lib/"
+private const val TERMUX_GLIBC_REPO_BASE = "https://packages.termux.dev/apt/termux-glibc"
+
+internal fun detectArchForAbis(abis: List<String>): EngineArch {
+    return if (abis.any { it.equals("x86_64", ignoreCase = true) }) {
+        EngineArch(
+            abi = "x86_64",
+            agyManifest = "linux_amd64",
+            termuxBootstrapArch = "x86_64",
+            isStaticBinary = false,
+            requiresGlibc = true
+        )
+    } else {
+        EngineArch(
+            abi = "arm64-v8a",
+            agyManifest = "android_arm64",
+            termuxBootstrapArch = "aarch64",
+            isStaticBinary = false,
+            requiresGlibc = false
+        )
+    }
+}
+
+internal fun readElfInterpreter(file: File): String? {
+    if (!file.exists() || !file.isFile || file.length() < 64L) return null
+    return runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            val fileLen = raf.length()
+            val ehdr = ByteArray(64)
+            raf.readFully(ehdr)
+            // Verify ELF64 little-endian magic and header layout
+            if (ehdr[0] != 0x7F.toByte() ||
+                ehdr[1] != 'E'.code.toByte() ||
+                ehdr[2] != 'L'.code.toByte() ||
+                ehdr[3] != 'F'.code.toByte() ||
+                ehdr[4] != 2.toByte() ||
+                ehdr[5] != 1.toByte()
+            ) {
+                return@use null
+            }
+            val buf = ByteBuffer.wrap(ehdr).order(ByteOrder.LITTLE_ENDIAN)
+            val phOff = buf.getLong(32)
+            val phEntSize = buf.getShort(54).toInt() and 0xFFFF
+            val phNum = buf.getShort(56).toInt() and 0xFFFF
+            if (phEntSize < 56 || phNum !in 1..256 || phOff < 0L) return@use null
+            val tableEnd = phOff + phEntSize.toLong() * phNum.toLong()
+            if (tableEnd < phOff || tableEnd > fileLen) return@use null
+
+            val phdr = ByteArray(56)
+            val phBuf = ByteBuffer.wrap(phdr).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until phNum) {
+                raf.seek(phOff + i.toLong() * phEntSize.toLong())
+                raf.readFully(phdr)
+                val pType = phBuf.getInt(0)
+                if (pType == 3) { // PT_INTERP
+                    val pOffset = phBuf.getLong(8)
+                    val pFileSz = phBuf.getLong(32)
+                    if (pOffset < 0L || pFileSz !in 1L..512L || pOffset + pFileSz > fileLen) {
+                        return@use null
+                    }
+                    val interpBytes = ByteArray(pFileSz.toInt())
+                    raf.seek(pOffset)
+                    raf.readFully(interpBytes)
+                    val nulIdx = interpBytes.indexOf(0.toByte())
+                    val end = if (nulIdx >= 0) nulIdx else interpBytes.size
+                    return@use String(interpBytes, 0, end, Charsets.UTF_8).trim().ifEmpty { null }
+                }
+            }
+            null
+        }
+    }.getOrNull()
+}
+
+internal fun detectBinaryMode(file: File, arch: EngineArch): AgyBinaryMode {
+    if (!file.exists() || file.length() < 64L) {
+        return when {
+            arch.requiresGlibc -> AgyBinaryMode.GLIBC
+            arch.isStaticBinary -> AgyBinaryMode.STATIC
+            else -> AgyBinaryMode.BIONIC
+        }
+    }
+    val interp = readElfInterpreter(file)
+    return when {
+        interp == null -> AgyBinaryMode.STATIC
+        interp.contains("ld-linux", ignoreCase = true) -> AgyBinaryMode.GLIBC
+        else -> AgyBinaryMode.BIONIC
+    }
+}
+
+internal fun buildGlibcShellWrapperScript(): String = """#!/system/bin/sh
+if [ -n "${'$'}AGY_BIONIC_LD_PRELOAD" ] && [ -z "${'$'}LD_PRELOAD" ]; then
+  export LD_PRELOAD="${'$'}AGY_BIONIC_LD_PRELOAD"
+fi
+exec /system/bin/sh "${'$'}@"
+"""
+
+internal fun buildGlibcBashEnvScript(): String = """if [ -n "${'$'}AGY_BIONIC_LD_PRELOAD" ] && [ -z "${'$'}LD_PRELOAD" ]; then
+  export LD_PRELOAD="${'$'}AGY_BIONIC_LD_PRELOAD"
+fi
+"""
+
+internal fun buildAgyWrapperScript(
+    mode: AgyBinaryMode,
+    agyRealPath: String,
+    glibcLinkerPath: String,
+    glibcLibPath: String,
+    shellWrapperPath: String,
+    bashEnvPath: String,
+    hasSystemLinker: Boolean
+): String = when (mode) {
+    AgyBinaryMode.GLIBC -> """#!/system/bin/sh
+if [ -n "${'$'}LD_PRELOAD" ]; then
+  export AGY_BIONIC_LD_PRELOAD="${'$'}LD_PRELOAD"
+  unset LD_PRELOAD
+fi
+if [ -x "$shellWrapperPath" ]; then
+  export SHELL="$shellWrapperPath"
+fi
+if [ -f "$bashEnvPath" ]; then
+  export BASH_ENV="$bashEnvPath"
+fi
+exec "$glibcLinkerPath" --inhibit-cache --library-path "$glibcLibPath" --argv0 agy "$agyRealPath" "${'$'}@"
+"""
+    AgyBinaryMode.STATIC -> "#!/system/bin/sh\nexec \"$agyRealPath\" \"${'$'}@\"\n"
+    AgyBinaryMode.BIONIC -> if (hasSystemLinker) {
+        "#!/system/bin/sh\nexec /system/bin/linker64 \"$agyRealPath\" \"${'$'}@\"\n"
+    } else {
+        "#!/system/bin/sh\nexec \"$agyRealPath\" \"${'$'}@\"\n"
+    }
+}
+
+private fun readFullyStream(input: InputStream, buf: ByteArray): Boolean {
+    var off = 0
+    while (off < buf.size) {
+        val n = input.read(buf, off, buf.size - off)
+        if (n < 0) return false
+        off += n
+    }
+    return true
+}
+
+private fun skipFullyStream(input: InputStream, bytes: Long) {
+    var rem = bytes
+    val scratch = ByteArray(8192)
+    while (rem > 0L) {
+        val n = input.read(scratch, 0, minOf(scratch.size.toLong(), rem).toInt())
+        if (n <= 0) break
+        rem -= n
+    }
+}
+
+private fun readTarBytes(input: InputStream, size: Long): ByteArray {
+    val out = ByteArrayOutputStream(size.coerceAtMost(64L * 1024L).toInt())
+    val buf = ByteArray(8192)
+    var rem = size
+    while (rem > 0L) {
+        val n = input.read(buf, 0, minOf(buf.size.toLong(), rem).toInt())
+        if (n <= 0) error("Unexpected EOF reading tar metadata")
+        out.write(buf, 0, n)
+        rem -= n
+    }
+    return out.toByteArray()
+}
+
+private fun readTarCString(header: ByteArray, offset: Int, length: Int): String {
+    val end = minOf(offset + length, header.size)
+    var nul = offset
+    while (nul < end && header[nul] != 0.toByte()) nul++
+    return String(header, offset, nul - offset, Charsets.UTF_8)
+}
+
+private fun parsePaxHeaders(raw: ByteArray): Map<String, String> {
+    val map = HashMap<String, String>()
+    var idx = 0
+    while (idx < raw.size) {
+        var sp = idx
+        while (sp < raw.size && raw[sp] != ' '.code.toByte()) sp++
+        if (sp >= raw.size) break
+        val recLen = String(raw, idx, sp - idx, Charsets.US_ASCII).toIntOrNull() ?: break
+        if (recLen <= 0 || idx + recLen > raw.size) break
+        val recEnd = idx + recLen
+        val bodyStart = sp + 1
+        var bodyEnd = recEnd
+        if (bodyEnd > bodyStart && raw[bodyEnd - 1] == '\n'.code.toByte()) bodyEnd--
+        val kv = String(raw, bodyStart, bodyEnd - bodyStart, Charsets.UTF_8)
+        val eq = kv.indexOf('=')
+        if (eq > 0) {
+            map[kv.substring(0, eq)] = kv.substring(eq + 1)
+        }
+        idx = recEnd
+    }
+    return map
+}
+
+internal fun extractGlibcLibsFromTarStream(
+    tarStream: InputStream,
+    destDir: File,
+    createSymlink: (target: String, link: File) -> Unit
+) {
+    val header = ByteArray(512)
+    val copyBuf = ByteArray(64 * 1024)
+    val magic4 = ByteArray(4)
+
+    var pendingLongName: String? = null
+    var pendingLongLink: String? = null
+    var pendingPaxPath: String? = null
+    var pendingPaxLinkPath: String? = null
+
+    while (true) {
+        if (!readFullyStream(tarStream, header)) break
+        if (header.all { it == 0.toByte() }) break
+
+        val sizeStr = String(header, 124, 12, Charsets.US_ASCII).trim('\u0000', ' ')
+        val size = sizeStr.toLongOrNull(8) ?: 0L
+        val pad = (512L - (size % 512L)) % 512L
+        val typeFlag = header[156]
+
+        when (typeFlag) {
+            'L'.code.toByte() -> {
+                val raw = readTarBytes(tarStream, size)
+                skipFullyStream(tarStream, pad)
+                pendingLongName = String(raw, Charsets.UTF_8).trimEnd('\u0000', '\n')
+                continue
+            }
+            'K'.code.toByte() -> {
+                val raw = readTarBytes(tarStream, size)
+                skipFullyStream(tarStream, pad)
+                pendingLongLink = String(raw, Charsets.UTF_8).trimEnd('\u0000', '\n')
+                continue
+            }
+            'x'.code.toByte() -> {
+                val raw = readTarBytes(tarStream, size)
+                skipFullyStream(tarStream, pad)
+                val pax = parsePaxHeaders(raw)
+                pax["path"]?.let { pendingPaxPath = it }
+                pax["linkpath"]?.let { pendingPaxLinkPath = it }
+                continue
+            }
+            'g'.code.toByte() -> {
+                skipFullyStream(tarStream, size + pad)
+                continue
+            }
+        }
+
+        val paxPath = pendingPaxPath
+        val paxLinkPath = pendingPaxLinkPath
+        val longName = pendingLongName
+        val longLink = pendingLongLink
+        pendingPaxPath = null
+        pendingPaxLinkPath = null
+        pendingLongName = null
+        pendingLongLink = null
+
+        val magic = readTarCString(header, 257, 6)
+        val rawHeaderName = readTarCString(header, 0, 100)
+        val fullName = when {
+            paxPath != null -> paxPath
+            longName != null -> longName
+            magic.startsWith("ustar") -> {
+                val prefix = readTarCString(header, 345, 155)
+                if (prefix.isNotEmpty()) "$prefix/$rawHeaderName" else rawHeaderName
+            }
+            else -> rawHeaderName
+        }
+
+        var normalized = fullName
+        while (normalized.startsWith("./")) normalized = normalized.removePrefix("./")
+        normalized = normalized.trimStart('/')
+
+        val relName = if (normalized.startsWith(TERMUX_GLIBC_LIB_PREFIX)) {
+            normalized.removePrefix(TERMUX_GLIBC_LIB_PREFIX)
+        } else {
+            ""
+        }
+        val validName = relName.isNotBlank() &&
+            !relName.contains('/') &&
+            relName != "." &&
+            relName != ".." &&
+            relName.contains(".so")
+
+        if (!validName) {
+            skipFullyStream(tarStream, size + pad)
+            continue
+        }
+
+        when (typeFlag) {
+            '0'.code.toByte(), 0.toByte() -> {
+                if (size < 4L) {
+                    skipFullyStream(tarStream, size + pad)
+                    continue
+                }
+                if (!readFullyStream(tarStream, magic4)) {
+                    error("Unexpected EOF reading ELF header for $relName")
+                }
+                val isElf = magic4[0] == 0x7F.toByte() &&
+                    magic4[1] == 'E'.code.toByte() &&
+                    magic4[2] == 'L'.code.toByte() &&
+                    magic4[3] == 'F'.code.toByte()
+                if (!isElf) {
+                    // Skip text GNU ld linker scripts such as libc.so and libm.so
+                    skipFullyStream(tarStream, (size - 4L) + pad)
+                    continue
+                }
+                destDir.mkdirs()
+                val outFile = File(destDir, relName)
+                runCatching { Files.deleteIfExists(outFile.toPath()) }
+                FileOutputStream(outFile).use { out ->
+                    out.write(magic4)
+                    var rem = size - 4L
+                    while (rem > 0L) {
+                        val n = tarStream.read(copyBuf, 0, minOf(copyBuf.size.toLong(), rem).toInt())
+                        if (n <= 0) error("Unexpected EOF extracting $relName")
+                        out.write(copyBuf, 0, n)
+                        rem -= n
+                    }
+                }
+                skipFullyStream(tarStream, pad)
+            }
+            '2'.code.toByte() -> {
+                val linkTarget = paxLinkPath ?: longLink ?: readTarCString(header, 157, 100)
+                if (linkTarget.isNotBlank() &&
+                    !linkTarget.contains('/') &&
+                    !linkTarget.contains("..") &&
+                    linkTarget != "."
+                ) {
+                    destDir.mkdirs()
+                    val linkFile = File(destDir, relName)
+                    runCatching { Files.deleteIfExists(linkFile.toPath()) }
+                    createSymlink(linkTarget, linkFile)
+                }
+                if (size + pad > 0L) {
+                    skipFullyStream(tarStream, size + pad)
+                }
+            }
+            else -> skipFullyStream(tarStream, size + pad)
+        }
+    }
+}
 
 /**
  * Manages the self-contained on-device Antigravity runtime inside `filesDir/engine/`,
@@ -74,6 +434,12 @@ class StandaloneEngineManager(
     val workspaceDir: File = File(homeDir, "workspace")
     val agyBin: File = File(usrDir, "bin/agy")
     val agyRealBin: File = File(usrDir, "libexec/agy.bin")
+    val glibcDir: File = File(usrDir, "glibc")
+    val glibcLibDir: File = File(glibcDir, "lib")
+    val glibcLinker: File = File(glibcLibDir, "ld-linux-x86-64.so.2")
+    private val agyShellWrapperDir: File = File(usrDir, "libexec/agy-sh")
+    private val agyShellWrapper: File = File(agyShellWrapperDir, "sh")
+    private val agyBashEnvFile: File = File(agyShellWrapperDir, "bash_env.sh")
     val nodeBin: File = File(usrDir, "bin/node")
     val npmBin: File = File(usrDir, "bin/npm")
     val gitBin: File = File(usrDir, "bin/git")
@@ -116,28 +482,25 @@ class StandaloneEngineManager(
         }
     }
 
-    fun detectArch(): EngineArch {
-        val abis = Build.SUPPORTED_ABIS.toList()
-        return if (abis.any { it.equals("x86_64", ignoreCase = true) }) {
-            EngineArch(
-                abi = "x86_64",
-                agyManifest = "linux_amd64_musl",
-                termuxBootstrapArch = "x86_64",
-                isStaticBinary = true
-            )
-        } else {
-            EngineArch(
-                abi = "arm64-v8a",
-                agyManifest = "android_arm64",
-                termuxBootstrapArch = "aarch64",
-                isStaticBinary = false
-            )
-        }
-    }
+    fun detectArch(): EngineArch = detectArchForAbis(Build.SUPPORTED_ABIS.toList())
 
-    fun isAgyInstalled(): Boolean =
-        (agyRealBin.exists() && agyRealBin.length() > 1_000_000L) ||
-            (agyBin.exists() && agyBin.length() > 1_000_000L)
+    fun isGlibcRuntimeInstalled(): Boolean =
+        REQUIRED_GLIBC_LIBS.all { name ->
+            val f = File(glibcLibDir, name)
+            f.exists() && f.length() > 0L
+        }
+
+    fun isAgyInstalled(): Boolean {
+        val candidate = when {
+            agyRealBin.exists() && agyRealBin.length() > 1_000_000L -> agyRealBin
+            agyBin.exists() && agyBin.length() > 1_000_000L -> agyBin
+            else -> return false
+        }
+        if (detectBinaryMode(candidate, detectArch()) == AgyBinaryMode.GLIBC && !isGlibcRuntimeInstalled()) {
+            return false
+        }
+        return true
+    }
 
     fun isToolchainInstalled(): Boolean =
         toolchainMarker.exists() && bashBin.exists() && nodeBin.exists() && gitBin.exists()
@@ -199,17 +562,31 @@ class StandaloneEngineManager(
             }
             if (!agyRealBin.exists()) return@runCatching
             chmod755(agyRealBin)
-            val arch = detectArch()
-            val wrapperScript = if (arch.isStaticBinary) {
-                "#!/system/bin/sh\nexec \"${agyRealBin.absolutePath}\" \"${'$'}@\"\n"
-            } else {
-                val linker = File("/system/bin/linker64")
-                if (linker.exists()) {
-                    "#!/system/bin/sh\nexec /system/bin/linker64 \"${agyRealBin.absolutePath}\" \"${'$'}@\"\n"
-                } else {
-                    "#!/system/bin/sh\nexec \"${agyRealBin.absolutePath}\" \"${'$'}@\"\n"
+            val mode = detectBinaryMode(agyRealBin, detectArch())
+            if (mode == AgyBinaryMode.GLIBC) {
+                agyShellWrapperDir.mkdirs()
+                val shellScript = buildGlibcShellWrapperScript()
+                if (!agyShellWrapper.exists() || agyShellWrapper.readText() != shellScript) {
+                    agyShellWrapper.writeText(shellScript, Charsets.UTF_8)
+                }
+                chmod755(agyShellWrapper)
+                val bashEnvScript = buildGlibcBashEnvScript()
+                if (!agyBashEnvFile.exists() || agyBashEnvFile.readText() != bashEnvScript) {
+                    agyBashEnvFile.writeText(bashEnvScript, Charsets.UTF_8)
+                }
+                if (glibcLinker.exists()) {
+                    chmod755(glibcLinker)
                 }
             }
+            val wrapperScript = buildAgyWrapperScript(
+                mode = mode,
+                agyRealPath = agyRealBin.absolutePath,
+                glibcLinkerPath = glibcLinker.absolutePath,
+                glibcLibPath = glibcLibDir.absolutePath,
+                shellWrapperPath = agyShellWrapper.absolutePath,
+                bashEnvPath = agyBashEnvFile.absolutePath,
+                hasSystemLinker = File("/system/bin/linker64").exists()
+            )
             if (!agyBin.exists() || agyBin.length() > 4096L || agyBin.readText() != wrapperScript) {
                 agyBin.writeText(wrapperScript, Charsets.UTF_8)
             }
@@ -229,11 +606,29 @@ class StandaloneEngineManager(
     fun buildAgyCommand(args: List<String> = emptyList()): List<String> {
         ensureAgyWrapper()
         val targetBin = if (agyRealBin.exists()) agyRealBin else agyBin
-        val arch = detectArch()
-        return if (arch.isStaticBinary) {
-            listOf(targetBin.absolutePath) + args
-        } else {
-            buildLinkerCommand(targetBin, args)
+        val mode = detectBinaryMode(targetBin, detectArch())
+        return when (mode) {
+            AgyBinaryMode.GLIBC -> {
+                val systemSh = File("/system/bin/sh")
+                when {
+                    systemSh.exists() && agyBin.exists() ->
+                        listOf(systemSh.absolutePath, agyBin.absolutePath) + args
+                    agyBin.exists() ->
+                        listOf(agyBin.absolutePath) + args
+                    else ->
+                        listOf(
+                            glibcLinker.absolutePath,
+                            "--inhibit-cache",
+                            "--library-path",
+                            glibcLibDir.absolutePath,
+                            "--argv0",
+                            "agy",
+                            targetBin.absolutePath
+                        ) + args
+                }
+            }
+            AgyBinaryMode.STATIC -> listOf(targetBin.absolutePath) + args
+            AgyBinaryMode.BIONIC -> buildLinkerCommand(targetBin, args)
         }
     }
 
@@ -1279,6 +1674,98 @@ exit 127
         }
     }
 
+    private fun ensureGlibcRuntime(
+        arch: EngineArch,
+        onProgress: (status: String, progress: Float) -> Unit
+    ) {
+        if (isGlibcRuntimeInstalled()) {
+            glibcLibDir.listFiles()?.forEach { f ->
+                if (f.isFile && !Files.isSymbolicLink(f.toPath())) {
+                    chmod755(f)
+                }
+            }
+            return
+        }
+
+        onProgress("Fetching glibc runtime metadata (${arch.termuxBootstrapArch})…", 0.05f)
+        val pkgIndex = httpClient.newCall(
+            Request.Builder()
+                .url("$TERMUX_GLIBC_REPO_BASE/dists/glibc/stable/binary-${arch.termuxBootstrapArch}/Packages")
+                .header("User-Agent", "AgyMobile/${BuildConfig.VERSION_NAME}")
+                .get()
+                .build()
+        ).execute().use { resp ->
+            if (!resp.isSuccessful) error("glibc index HTTP ${resp.code}")
+            val body = resp.body ?: error("Empty glibc Packages response")
+            parseDebianPackagesStream(body.charStream().buffered())
+        }
+        val glibcPkg = pkgIndex["glibc"] ?: error("glibc package missing for ${arch.termuxBootstrapArch}")
+
+        val debFile = File(tmpDir, "glibc.deb")
+        val stageDir = File(tmpDir, "glibc_stage")
+        val stagedLibDir = File(glibcDir, "lib.new")
+        try {
+            stageDir.deleteRecursively()
+            stagedLibDir.deleteRecursively()
+            stageDir.mkdirs()
+            stagedLibDir.mkdirs()
+
+            downloadToFile("$TERMUX_GLIBC_REPO_BASE/${glibcPkg.filename}", debFile) { frac ->
+                onProgress(
+                    "Downloading glibc ${glibcPkg.version} (${(frac * 100).toInt()}%)…",
+                    0.10f + frac * 0.65f
+                )
+            }
+
+            onProgress("Extracting glibc ${glibcPkg.version} runtime…", 0.80f)
+            val dataTar = extractArDataTar(debFile, stageDir)
+                ?: error("data.tar.* not found in ${debFile.name}")
+
+            BufferedInputStream(FileInputStream(dataTar)).use { rawIn ->
+                val tarIn = when {
+                    dataTar.name.endsWith(".xz") -> XZInputStream(rawIn)
+                    dataTar.name.endsWith(".gz") -> GZIPInputStream(rawIn)
+                    dataTar.name.endsWith(".tar") -> rawIn
+                    else -> error("Unsupported glibc archive format: ${dataTar.name}")
+                }
+                tarIn.use { stream ->
+                    extractGlibcLibsFromTarStream(stream, stagedLibDir) { target, link ->
+                        Os.symlink(target, link.absolutePath)
+                    }
+                }
+            }
+
+            stagedLibDir.listFiles()?.forEach { f ->
+                if (f.isFile && !Files.isSymbolicLink(f.toPath())) {
+                    chmod755(f)
+                }
+            }
+
+            val missing = REQUIRED_GLIBC_LIBS.filter { name ->
+                val f = File(stagedLibDir, name)
+                !f.exists() || f.length() <= 0L
+            }
+            if (missing.isNotEmpty()) {
+                error("Incomplete glibc runtime; missing: ${missing.joinToString(", ")}")
+            }
+
+            glibcDir.mkdirs()
+            if (glibcLibDir.exists()) {
+                glibcLibDir.deleteRecursively()
+            }
+            if (!stagedLibDir.renameTo(glibcLibDir)) {
+                glibcLibDir.mkdirs()
+                mergeTreePreservingSymlinks(stagedLibDir, glibcLibDir)
+                stagedLibDir.deleteRecursively()
+            }
+            onProgress("glibc ${glibcPkg.version} ready", 1.0f)
+        } finally {
+            debFile.delete()
+            stageDir.deleteRecursively()
+            stagedLibDir.deleteRecursively()
+        }
+    }
+
     suspend fun installOrUpdateAgy(
         forceUpdate: Boolean = false,
         onProgress: (status: String, progress: Float) -> Unit
@@ -1294,7 +1781,7 @@ exit 127
                 "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${arch.agyManifest}.json"
             val manifestReq = Request.Builder().url(manifestUrl).get().build()
             val manifestJson = httpClient.newCall(manifestReq).execute().use { resp ->
-                if (!resp.isSuccessful) error("Manifest HTTP ${resp.code}")
+                if (!resp.isSuccessful) error("Manifest HTTP ${resp.code} (${arch.agyManifest})")
                 JSONObject(resp.body?.string().orEmpty())
             }
 
@@ -1305,16 +1792,29 @@ exit 127
                 error("Invalid agy release manifest")
             }
 
-            if (!forceUpdate && isAgyInstalled() && installedAgyVersion() == version) {
+            if (!forceUpdate && agyRealBin.exists() && agyRealBin.length() > 1_000_000L && installedAgyVersion() == version) {
+                if (detectBinaryMode(agyRealBin, arch) == AgyBinaryMode.GLIBC && !isGlibcRuntimeInstalled()) {
+                    ensureGlibcRuntime(arch) { s, f ->
+                        onProgress(s, 0.10f + f * 0.85f)
+                    }
+                }
                 ensureAgyWrapper()
                 onProgress("agy $version already up to date", 1.0f)
                 return@runCatching agyBin
             }
 
+            if (arch.requiresGlibc && !isGlibcRuntimeInstalled()) {
+                ensureGlibcRuntime(arch) { s, f ->
+                    onProgress(s, 0.06f + f * 0.14f)
+                }
+            }
+
             val archiveFile = File(tmpDir, "agy.tar.gz")
-            onProgress("Downloading agy $version (${arch.abi})…", 0.10f)
+            val dlStart = if (arch.requiresGlibc) 0.20f else 0.10f
+            val dlSpan = 0.80f - dlStart
+            onProgress("Downloading agy $version (${arch.abi})…", dlStart)
             val actualSha = downloadWithSha512(url, archiveFile) { frac ->
-                onProgress("Downloading agy $version (${(frac * 100).toInt()}%)…", 0.10f + frac * 0.70f)
+                onProgress("Downloading agy $version (${(frac * 100).toInt()}%)…", dlStart + frac * dlSpan)
             }
 
             if (!actualSha.equals(expectedSha512, ignoreCase = true)) {
@@ -1340,6 +1840,11 @@ exit 127
             }
             chmod755(staged)
             Files.move(staged.toPath(), agyRealBin.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            if (detectBinaryMode(agyRealBin, arch) == AgyBinaryMode.GLIBC && !isGlibcRuntimeInstalled()) {
+                ensureGlibcRuntime(arch) { s, f ->
+                    onProgress(s, 0.86f + f * 0.12f)
+                }
+            }
             ensureAgyWrapper()
             agyVersionFile.writeText(version)
 
@@ -1782,11 +2287,12 @@ exit 127
                 }
             }
         }
-        val libDir = File(usr, "lib")
-        if (libDir.exists()) {
-            libDir.listFiles()?.forEach { f ->
-                if (f.isFile && f.name.contains(".so") && !Files.isSymbolicLink(f.toPath())) {
-                    chmod755(f)
+        listOf(File(usr, "lib"), File(usr, "glibc/lib")).forEach { libDir ->
+            if (libDir.exists()) {
+                libDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.contains(".so") && !Files.isSymbolicLink(f.toPath())) {
+                        chmod755(f)
+                    }
                 }
             }
         }
