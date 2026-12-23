@@ -12,6 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -26,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -52,7 +54,6 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -73,9 +74,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.hambalapps.agymobile.R
 import com.hambalapps.agymobile.data.acp.SessionSummary
 import com.hambalapps.agymobile.data.local.ConnectionProfile
@@ -202,6 +207,7 @@ fun SessionsSidebarBody(
     var newProjExtras by remember { mutableStateOf("") }
     var pendingDeleteProject by remember { mutableStateOf<LocalProject?>(null) }
     var sessionSearchQuery by remember { mutableStateOf("") }
+    var searchExpanded by remember { mutableStateOf(false) }
     var pickerTarget by remember { mutableStateOf<FolderPickerTarget?>(null) }
 
     val activeProject = projects.firstOrNull { it.id == activeProjectId }
@@ -220,7 +226,7 @@ fun SessionsSidebarBody(
     Column(
         modifier = modifier
             .fillMaxHeight()
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
             // Top Header
             Row(
@@ -230,27 +236,31 @@ fun SessionsSidebarBody(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_antigravity_logo),
                         contentDescription = "Antigravity",
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                     Text(
                         text = "Antigravity",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
                 if (showCloseButton) {
-                    IconButton(onClick = onCloseDrawer, modifier = Modifier.size(44.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close drawer")
+                    IconButton(onClick = onCloseDrawer, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Close drawer",
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
 
             // Primary Action Row
             Row(
@@ -265,7 +275,8 @@ fun SessionsSidebarBody(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp),
+                        .defaultMinSize(minHeight = 40.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     shape = M3ExpressiveShape.Full
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -277,19 +288,23 @@ fun SessionsSidebarBody(
                         onForkChat()
                         onCloseDrawer()
                     },
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
-                    Icon(Icons.Rounded.CallSplit, contentDescription = "Fork chat")
+                    Icon(
+                        Icons.Rounded.CallSplit,
+                        contentDescription = "Fork chat",
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
 
             // Collapsible Active Workspace Card
             Surface(
                 onClick = { workspaceExpanded = !workspaceExpanded },
                 modifier = Modifier.fillMaxWidth(),
-                shape = M3ExpressiveShape.LargeIncreased,
+                shape = M3ExpressiveShape.Large,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 border = BorderStroke(
                     width = 1.dp,
@@ -299,22 +314,17 @@ fun SessionsSidebarBody(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
                         imageVector = if (activeProject != null) Icons.Rounded.Folder else Icons.Rounded.ChatBubbleOutline,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "WORKSPACE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         Text(
                             text = activeWorkspaceTitle,
                             style = MaterialTheme.typography.titleSmall,
@@ -331,66 +341,64 @@ fun SessionsSidebarBody(
                             )
                         }
                     }
+                    IconButton(
+                        onClick = {
+                            editingProjectId = null
+                            newProjName = ""
+                            newProjRoot = workspaceCwd
+                            newProjExtras = ""
+                            showProjectForm = true
+                            workspaceExpanded = true
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "New project",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Icon(
                         imageVector = if (workspaceExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                         contentDescription = if (workspaceExpanded) "Collapse workspace" else "Switch workspace",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
-            // 1-tap horizontal Project selector strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilterChip(
-                    selected = activeProject == null,
-                    onClick = {
-                        onSelectNoProject()
-                        onCloseDrawer()
-                    },
-                    label = { Text("General", maxLines = 1) },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Rounded.ChatBubbleOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                )
-                projects.forEach { project ->
-                    FilterChip(
-                        selected = project.id == activeProjectId,
+            // 1-tap horizontal Project selector strip (only when saved projects exist)
+            if (projects.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CompactWorkspaceChip(
+                        label = "General",
+                        icon = Icons.Rounded.ChatBubbleOutline,
+                        selected = activeProject == null,
                         onClick = {
-                            onSelectProject(project.id)
+                            onSelectNoProject()
                             onCloseDrawer()
-                        },
-                        label = { Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Rounded.Folder,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
                         }
                     )
+                    projects.forEach { project ->
+                        CompactWorkspaceChip(
+                            label = project.name,
+                            icon = Icons.Rounded.Folder,
+                            selected = project.id == activeProjectId,
+                            onClick = {
+                                onSelectProject(project.id)
+                                onCloseDrawer()
+                            }
+                        )
+                    }
                 }
-                AssistChip(
-                    onClick = {
-                        editingProjectId = null
-                        newProjName = ""
-                        newProjRoot = workspaceCwd
-                        newProjExtras = ""
-                        showProjectForm = true
-                        workspaceExpanded = true
-                    },
-                    label = { Text("+ New", maxLines = 1) }
-                )
             }
 
             AnimatedVisibility(
@@ -401,9 +409,9 @@ fun SessionsSidebarBody(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 300.dp)
+                        .heightIn(max = 220.dp)
                         .verticalScroll(rememberScrollState())
-                        .padding(top = 10.dp),
+                        .padding(top = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
@@ -642,25 +650,136 @@ fun SessionsSidebarBody(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
 
-            // Active Concurrent Chats
-            if (activeChatTabs.isNotEmpty()) {
+            // Chats Section Header with collapsible search toggle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 Text(
-                    text = "ACTIVE CHATS (${activeChatTabs.size})",
+                    text = if (activeProject != null) "PROJECT CHATS" else "GENERAL CHATS",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 4.dp)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(6.dp))
-                Column(
+                if (sessions.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            if (searchExpanded) {
+                                searchExpanded = false
+                                sessionSearchQuery = ""
+                            } else {
+                                searchExpanded = true
+                            }
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = if (searchExpanded) "Hide search" else "Search chats",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (searchExpanded || sessionSearchQuery.isNotEmpty()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = searchExpanded || sessionSearchQuery.isNotEmpty(),
+                enter = fadeIn() + expandVertically(M3ExpressiveMotion.adaptiveSpatialFast()),
+                exit = fadeOut() + shrinkVertically(M3ExpressiveMotion.adaptiveSpatialFast())
+            ) {
+                Surface(
+                    shape = M3ExpressiveShape.Full,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 180.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        .padding(top = 4.dp)
+                        .height(36.dp)
                 ) {
-                    activeChatTabs.forEach { tab ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (sessionSearchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search chats…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            BasicTextField(
+                                value = sessionSearchQuery,
+                                onValueChange = { sessionSearchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                sessionSearchQuery = ""
+                                searchExpanded = false
+                            },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search",
+                                modifier = Modifier.size(15.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            // Unified scrollable chat list (Active + Recent)
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (activeChatTabs.isNotEmpty() && sessionSearchQuery.isBlank()) {
+                    item(key = "__active_chats_header__") {
+                        Text(
+                            text = "ACTIVE (${activeChatTabs.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
+                    items(activeChatTabs, key = { "active_${it.sessionId}" }) { tab ->
                         Surface(
                             onClick = {
                                 onSwitchLiveSession(tab.sessionId)
@@ -740,57 +859,16 @@ fun SessionsSidebarBody(
                             }
                         }
                     }
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-
-            // Scrollable Recent Chats
-            Text(
-                text = if (activeProject != null) "PROJECT CHATS" else "GENERAL CHATS",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
-            if (sessions.size > 5) {
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = sessionSearchQuery,
-                    onValueChange = { sessionSearchQuery = it },
-                    placeholder = { Text("Search chats…", style = MaterialTheme.typography.bodySmall) },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Rounded.Search,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                    item(key = "__recent_chats_sub_header__") {
+                        Text(
+                            text = "RECENT",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
                         )
-                    },
-                    trailingIcon = {
-                        if (sessionSearchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = { sessionSearchQuery = "" },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = "Clear search",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = M3ExpressiveShape.Full,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            Spacer(Modifier.height(8.dp))
+                    }
+                }
 
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
                 if (filteredSessions.isEmpty()) {
                     item(key = "__empty_sessions__") {
                         Text(
@@ -825,7 +903,7 @@ fun SessionsSidebarBody(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -874,82 +952,80 @@ fun SessionsSidebarBody(
                 }
             }
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
 
-            // Tidy Footer
-            NavigationDrawerItem(
-                icon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
-                label = { Text("Terminal") },
-                selected = false,
-                onClick = {
-                    onCloseDrawer()
-                    onOpenTerminal()
-                },
-                shape = M3ExpressiveShape.Full
-            )
-            NavigationDrawerItem(
-                icon = { Icon(Icons.Rounded.Extension, contentDescription = null) },
-                label = { Text("Plugins & MCP") },
-                selected = false,
-                onClick = {
-                    onCloseDrawer()
-                    onOpenSheet(ActiveSheet.AGENTS_MCP)
-                },
-                shape = M3ExpressiveShape.Full
-            )
-            NavigationDrawerItem(
-                icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                label = { Text("Settings") },
-                selected = false,
-                onClick = {
-                    onCloseDrawer()
-                    onOpenSheet(ActiveSheet.SETTINGS)
-                },
-                shape = M3ExpressiveShape.Full
-            )
-            NavigationDrawerItem(
-                icon = { Icon(Icons.Rounded.Info, contentDescription = null) },
-                label = { Text("About") },
-                selected = false,
-                onClick = {
-                    onCloseDrawer()
-                    onOpenSheet(ActiveSheet.ABOUT)
-                },
-                shape = M3ExpressiveShape.Full
-            )
-            if (isSignedIn) {
-                NavigationDrawerItem(
-                    icon = {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.Logout,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error
+            // Compact Single-Row Utility Footer
+            Surface(
+                shape = M3ExpressiveShape.Large,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SidebarFooterAction(
+                        icon = Icons.Rounded.Terminal,
+                        label = "Terminal",
+                        onClick = {
+                            onCloseDrawer()
+                            onOpenTerminal()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SidebarFooterAction(
+                        icon = Icons.Rounded.Extension,
+                        label = "Plugins",
+                        onClick = {
+                            onCloseDrawer()
+                            onOpenSheet(ActiveSheet.AGENTS_MCP)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SidebarFooterAction(
+                        icon = Icons.Rounded.Settings,
+                        label = "Settings",
+                        onClick = {
+                            onCloseDrawer()
+                            onOpenSheet(ActiveSheet.SETTINGS)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SidebarFooterAction(
+                        icon = Icons.Rounded.Info,
+                        label = "About",
+                        onClick = {
+                            onCloseDrawer()
+                            onOpenSheet(ActiveSheet.ABOUT)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isSignedIn) {
+                        SidebarFooterAction(
+                            icon = Icons.AutoMirrored.Rounded.Logout,
+                            label = "Sign out",
+                            tint = MaterialTheme.colorScheme.error,
+                            onClick = {
+                                onCloseDrawer()
+                                onLogout()
+                            },
+                            modifier = Modifier.weight(1f)
                         )
-                    },
-                    label = {
-                        Text(
-                            "Sign out",
-                            color = MaterialTheme.colorScheme.error
+                    } else {
+                        SidebarFooterAction(
+                            icon = Icons.Rounded.Login,
+                            label = "Sign in",
+                            onClick = {
+                                onCloseDrawer()
+                                onOpenSheet(ActiveSheet.AUTH)
+                            },
+                            modifier = Modifier.weight(1f)
                         )
-                    },
-                    selected = false,
-                    onClick = {
-                        onCloseDrawer()
-                        onLogout()
-                    },
-                    shape = M3ExpressiveShape.Full
-                )
-            } else {
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Rounded.Login, contentDescription = null) },
-                    label = { Text("Sign in") },
-                    selected = false,
-                    onClick = {
-                        onCloseDrawer()
-                        onOpenSheet(ActiveSheet.AUTH)
-                    },
-                    shape = M3ExpressiveShape.Full
-                )
+                    }
+                }
             }
     }
 
@@ -1019,6 +1095,95 @@ fun SessionsSidebarBody(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun CompactWorkspaceChip(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = M3ExpressiveShape.Full,
+        color = if (selected) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        border = if (selected) null else BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = if (selected) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SidebarFooterAction(
+    icon: ImageVector,
+    label: String,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = M3ExpressiveShape.Medium,
+        color = Color.Transparent,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                modifier = Modifier.size(18.dp),
+                tint = tint
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp
+                ),
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
