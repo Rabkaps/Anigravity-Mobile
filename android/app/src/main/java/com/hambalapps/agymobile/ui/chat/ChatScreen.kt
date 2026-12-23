@@ -44,7 +44,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -110,9 +110,11 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -176,10 +178,20 @@ fun ChatScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val tasksDrawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
-    var previewFileRef by remember { mutableStateOf<FilePathReference?>(null) }
+    val sessionListKey = state.sessionId ?: "__pending_session__"
     val sessionScrollPositions = remember { mutableMapOf<String, Pair<Int, Int>>() }
-    var restoredForSessionId by remember { mutableStateOf<String?>(null) }
+    val listState = remember(sessionListKey) {
+        val saved = state.sessionId?.let { sessionScrollPositions[it] }
+        when {
+            saved != null && saved.first in state.messages.indices ->
+                LazyListState(saved.first, saved.second)
+            state.messages.isNotEmpty() ->
+                LazyListState(state.messages.lastIndex, Int.MAX_VALUE)
+            else ->
+                LazyListState(0, 0)
+        }
+    }
+    var previewFileRef by remember { mutableStateOf<FilePathReference?>(null) }
     val desktopEnv = rememberDesktopEnvironmentInfo()
     var desktopSidebarOpen by remember { mutableStateOf(true) }
     var desktopInspectorOpen by remember { mutableStateOf(false) }
@@ -252,7 +264,7 @@ fun ChatScreen(
         }
     }
 
-    val isNearBottom by remember {
+    val isNearBottom by remember(listState) {
         derivedStateOf {
             val info = listState.layoutInfo
             val total = info.totalItemsCount
@@ -264,39 +276,32 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(state.sessionId, state.messages.isNotEmpty()) {
-        val sid = state.sessionId
-        if (sid == null) {
-            restoredForSessionId = null
-            return@LaunchedEffect
-        }
-        if (state.messages.isEmpty()) return@LaunchedEffect
-        if (restoredForSessionId != sid) {
-            val saved = sessionScrollPositions[sid]
-            if (saved != null && saved.first in state.messages.indices) {
-                listState.scrollToItem(saved.first, saved.second)
+    LaunchedEffect(sessionListKey, listState) {
+        val sid = state.sessionId ?: return@LaunchedEffect
+        snapshotFlow {
+            if (listState.layoutInfo.totalItemsCount > 0) {
+                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
             } else {
-                listState.scrollToItem(state.messages.lastIndex, Int.MAX_VALUE)
+                null
             }
-            restoredForSessionId = sid
+        }.collect { pos ->
+            if (pos != null) {
+                sessionScrollPositions[sid] = pos
+            }
         }
     }
 
-    LaunchedEffect(state.sessionId, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
-        val sid = state.sessionId
-        if (sid != null && sid == restoredForSessionId && state.messages.isNotEmpty()) {
-            sessionScrollPositions[sid] = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+    var lastSeenMessageCount by remember(sessionListKey) { mutableStateOf(state.messages.size) }
+    LaunchedEffect(sessionListKey, listState, state.messages.size) {
+        val count = state.messages.size
+        if (count > lastSeenMessageCount && isNearBottom && count > 0) {
+            listState.animateScrollToItem(count - 1)
         }
+        lastSeenMessageCount = count
     }
 
-    LaunchedEffect(state.messages.size) {
-        if (restoredForSessionId == state.sessionId && isNearBottom && state.messages.isNotEmpty()) {
-            listState.animateScrollToItem(state.messages.lastIndex)
-        }
-    }
-
-    LaunchedEffect(state.messages.lastOrNull()?.text?.length) {
-        if (restoredForSessionId == state.sessionId &&
+    LaunchedEffect(sessionListKey, listState, state.messages.lastOrNull()?.text?.length) {
+        if (listState.layoutInfo.totalItemsCount > 0 &&
             isNearBottom &&
             state.messages.isNotEmpty() &&
             state.messages.lastOrNull()?.isStreaming == true
@@ -333,6 +338,7 @@ fun ChatScreen(
                 state = state,
                 viewModel = viewModel,
                 listState = listState,
+                sessionListKey = sessionListKey,
                 showSlashPalette = showSlashPalette,
                 filteredCommands = filteredCommands,
                 sidebarOpen = desktopSidebarOpen,
@@ -546,7 +552,8 @@ fun ChatScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxWidth(),
+                                .fillMaxWidth()
+                                .clipToBounds(),
                             contentAlignment = Alignment.TopCenter
                         ) {
                             if (state.messages.isEmpty()) {
@@ -565,33 +572,32 @@ fun ChatScreen(
                                     onOpenSettings = { viewModel.openSheet(ActiveSheet.SETTINGS) }
                                 )
                             } else {
-                                LazyColumn(
-                                    state = listState,
-                                    modifier = if (isMedium) {
-                                        Modifier.widthIn(max = 820.dp).fillMaxSize()
-                                    } else {
-                                        Modifier.fillMaxSize()
-                                    },
-                                    contentPadding = PaddingValues(
-                                        start = 16.dp,
-                                        end = 16.dp,
-                                        top = 10.dp,
-                                        bottom = 16.dp
-                                    ),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    items(state.messages, key = { it.id }) { msg ->
-                                        MessageBubbleItem(
-                                            message = msg,
-                                            onOpenDiff = { viewModel.openSheet(ActiveSheet.DIFF) },
-                                            onUndo = { viewModel.undoFromMessage(msg.id) },
-                                            workspaceCwd = state.workspaceCwd,
-                                            engineHome = viewModel.engineHomePath,
-                                            onFileLinkClick = { previewFileRef = it },
-                                            modifier = Modifier.animateItem(
-                                                placementSpec = M3ExpressiveMotion.adaptiveSpatialDefault()
+                                key(sessionListKey) {
+                                    LazyColumn(
+                                        state = listState,
+                                        modifier = if (isMedium) {
+                                            Modifier.widthIn(max = 820.dp).fillMaxSize()
+                                        } else {
+                                            Modifier.fillMaxSize()
+                                        },
+                                        contentPadding = PaddingValues(
+                                            start = 16.dp,
+                                            end = 16.dp,
+                                            top = 10.dp,
+                                            bottom = 16.dp
+                                        ),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        items(state.messages, key = { it.id }) { msg ->
+                                            MessageBubbleItem(
+                                                message = msg,
+                                                onOpenDiff = { viewModel.openSheet(ActiveSheet.DIFF) },
+                                                onUndo = { viewModel.undoFromMessage(msg.id) },
+                                                workspaceCwd = state.workspaceCwd,
+                                                engineHome = viewModel.engineHomePath,
+                                                onFileLinkClick = { previewFileRef = it }
                                             )
-                                        )
+                                        }
                                     }
                                 }
                             }
@@ -855,13 +861,12 @@ internal fun ExpressiveTopBar(
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

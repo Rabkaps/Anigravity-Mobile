@@ -59,12 +59,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -113,6 +115,7 @@ fun DesktopWorkspaceLayout(
     state: ChatUiState,
     viewModel: ChatViewModel,
     listState: LazyListState,
+    sessionListKey: String = state.sessionId ?: "__pending_session__",
     showSlashPalette: Boolean,
     filteredCommands: List<SlashCommandSpec>,
     sidebarOpen: Boolean,
@@ -332,7 +335,8 @@ fun DesktopWorkspaceLayout(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .clipToBounds(),
                     contentAlignment = Alignment.TopCenter
                 ) {
                     if (state.messages.isEmpty()) {
@@ -357,34 +361,33 @@ fun DesktopWorkspaceLayout(
                             )
                         }
                     } else {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier
-                                .widthIn(max = 880.dp)
-                                .fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                start = 20.dp,
-                                end = 20.dp,
-                                top = 14.dp,
-                                bottom = 18.dp
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            items(state.messages, key = { it.id }) { msg ->
-                                MessageBubbleItem(
-                                    message = msg,
-                                    onOpenDiff = {
-                                        viewModel.refreshDiff()
-                                        onOpenInspector(DesktopInspectorTab.DIFF)
-                                    },
-                                    onUndo = { viewModel.undoFromMessage(msg.id) },
-                                    workspaceCwd = state.workspaceCwd,
-                                    engineHome = viewModel.engineHomePath,
-                                    onFileLinkClick = onFileLinkClick,
-                                    modifier = Modifier.animateItem(
-                                        placementSpec = M3ExpressiveMotion.adaptiveSpatialDefault()
+                        key(sessionListKey) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                    .widthIn(max = 880.dp)
+                                    .fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 20.dp,
+                                    end = 20.dp,
+                                    top = 14.dp,
+                                    bottom = 18.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(state.messages, key = { it.id }) { msg ->
+                                    MessageBubbleItem(
+                                        message = msg,
+                                        onOpenDiff = {
+                                            viewModel.refreshDiff()
+                                            onOpenInspector(DesktopInspectorTab.DIFF)
+                                        },
+                                        onUndo = { viewModel.undoFromMessage(msg.id) },
+                                        workspaceCwd = state.workspaceCwd,
+                                        engineHome = viewModel.engineHomePath,
+                                        onFileLinkClick = onFileLinkClick
                                     )
-                                )
+                                }
                             }
                         }
                     }
