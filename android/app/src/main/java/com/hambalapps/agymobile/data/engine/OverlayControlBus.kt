@@ -73,6 +73,7 @@ data class OverlayHudState(
     val edgeAuraEnabled: Boolean = true,
     val tapRippleEnabled: Boolean = true,
     val voiceRepliesEnabled: Boolean = false,
+    val stepLoopEnabled: Boolean = false,
     val annotations: List<ScreenAnnotation> = emptyList(),
     val theme: OverlayThemeColors = OverlayThemeColors()
 )
@@ -83,6 +84,7 @@ sealed interface OverlayUserCommand {
     data object OpenMainApp : OverlayUserCommand
     data object RequestMicPermission : OverlayUserCommand
     data object ResetHudSession : OverlayUserCommand
+    data class ToggleStepLoop(val enabled: Boolean) : OverlayUserCommand
 }
 
 /**
@@ -236,13 +238,15 @@ object OverlayControlBus {
         autoShowHud: Boolean,
         edgeAura: Boolean,
         tapRipple: Boolean,
-        voiceReplies: Boolean
+        voiceReplies: Boolean,
+        stepLoop: Boolean = _state.value.stepLoopEnabled
     ) {
         _state.update { current ->
             if (current.autoShowHud == autoShowHud &&
                 current.edgeAuraEnabled == edgeAura &&
                 current.tapRippleEnabled == tapRipple &&
-                current.voiceRepliesEnabled == voiceReplies
+                current.voiceRepliesEnabled == voiceReplies &&
+                current.stepLoopEnabled == stepLoop
             ) {
                 current
             } else {
@@ -250,7 +254,8 @@ object OverlayControlBus {
                     autoShowHud = autoShowHud,
                     edgeAuraEnabled = edgeAura,
                     tapRippleEnabled = tapRipple,
-                    voiceRepliesEnabled = voiceReplies
+                    voiceRepliesEnabled = voiceReplies,
+                    stepLoopEnabled = stepLoop
                 )
             }
         }

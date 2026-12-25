@@ -78,7 +78,8 @@ data class AppPreferences(
     val overlayTapRipple: Boolean = true,
     val overlayVoiceReplies: Boolean = false,
     val overlayFastSession: Boolean = true,
-    val overlayAppMemory: Boolean = true
+    val overlayAppMemory: Boolean = true,
+    val overlayStepLoop: Boolean = false
 ) {
     val activeProfile: ConnectionProfile
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
@@ -116,6 +117,7 @@ class SettingsRepository(private val context: Context) {
         val OVERLAY_VOICE_REPLIES = booleanPreferencesKey("overlay_voice_replies")
         val OVERLAY_FAST_SESSION = booleanPreferencesKey("overlay_fast_session")
         val OVERLAY_APP_MEMORY = booleanPreferencesKey("overlay_app_memory")
+        val OVERLAY_STEP_LOOP = booleanPreferencesKey("overlay_step_loop")
     }
 
     private val standaloneDefaultCwd = "${context.filesDir.absolutePath}/engine/home"
@@ -188,7 +190,8 @@ class SettingsRepository(private val context: Context) {
             overlayTapRipple = prefs[Keys.OVERLAY_TAP_RIPPLE] ?: true,
             overlayVoiceReplies = prefs[Keys.OVERLAY_VOICE_REPLIES] ?: false,
             overlayFastSession = prefs[Keys.OVERLAY_FAST_SESSION] ?: true,
-            overlayAppMemory = prefs[Keys.OVERLAY_APP_MEMORY] ?: true
+            overlayAppMemory = prefs[Keys.OVERLAY_APP_MEMORY] ?: true,
+            overlayStepLoop = prefs[Keys.OVERLAY_STEP_LOOP] ?: false
         )
     }
 
@@ -359,5 +362,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setOverlayAppMemory(enabled: Boolean) {
         context.dataStore.edit { prefs -> prefs[Keys.OVERLAY_APP_MEMORY] = enabled }
+    }
+
+    suspend fun setOverlayStepLoop(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.OVERLAY_STEP_LOOP] = enabled }
     }
 }

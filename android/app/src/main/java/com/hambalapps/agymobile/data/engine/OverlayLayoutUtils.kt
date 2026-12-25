@@ -335,3 +335,46 @@ fun pickLowestEffortChoice(availableValues: List<String>): String? {
     }
     return null
 }
+
+data class LiveStepDecision(
+    val shouldContinue: Boolean,
+    val summary: String
+)
+
+/**
+ * Parses a Live Step Loop reply ending/starting with `CONTINUE: <status>` or `DONE: <summary>`.
+ * Defaults safely to stopping (`shouldContinue = false`) when neither directive is present.
+ */
+fun parseLiveStepDirective(reply: String): LiveStepDecision {
+    val lines = reply.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+    if (lines.isEmpty()) return LiveStepDecision(false, "Done")
+
+    var continueLine: String? = null
+    for (line in lines) {
+        if (line.startsWith("DONE:", ignoreCase = true)) {
+            val rest = line.substringAfter(':').trim()
+            return LiveStepDecision(false, rest.ifBlank { "Done" })
+        }
+        if (continueLine == null && line.startsWith("CONTINUE:", ignoreCase = true)) {
+            continueLine = line.substringAfter(':').trim()
+        }
+    }
+    if (continueLine != null) {
+        return LiveStepDecision(true, continueLine.ifBlank { "Next step…" })
+    }
+    return LiveStepDecision(false, lines.first().take(44))
+}
+
+/**
+ * Computes a collision-resistant fingerprint for stall detection during Live Step Loop.
+ * Uses SHA-256 of the screenshot base64 when present; falls back to the UI tree signature.
+ */
+fun computeFrameFingerprint(screenshotBase64: String?, uiTreeSignature: String): String {
+    if (!screenshotBase64.isNullOrBlank()) {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(screenshotBase64.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        return "img:$hex"
+    }
+    return "ui:$uiTreeSignature"
+}

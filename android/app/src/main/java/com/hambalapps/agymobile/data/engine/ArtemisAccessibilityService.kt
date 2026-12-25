@@ -366,7 +366,7 @@ class ArtemisAccessibilityService : AccessibilityService() {
         val hidOverlay = annotationOverlay?.setHiddenForScreenshot(true) == true
         val hidHud = hudController?.setHiddenForScreenshot(true) == true
         if (hidOverlay || hidHud) {
-            runCatching { Thread.sleep(60L) }
+            runCatching { Thread.sleep(35L) }
         }
 
         try {

@@ -65,6 +65,8 @@ fun OverlayControlSheet(
     onToggleVoiceReplies: (Boolean) -> Unit,
     fastHudSessionEnabled: Boolean = true,
     onToggleFastHudSession: (Boolean) -> Unit = {},
+    stepLoopEnabled: Boolean = false,
+    onToggleStepLoop: (Boolean) -> Unit = {},
     appMemoryEnabled: Boolean = true,
     onToggleAppMemory: (Boolean) -> Unit = {},
     savedAppMemory: Map<String, List<String>> = emptyMap(),
@@ -325,6 +327,12 @@ fun OverlayControlSheet(
                         subtitle = "Runs Floating HUD tasks in a low-latency side session with live screen pre-loading, smart rollover, and auto-selected Helium/Flash low thinking (uses your Antigravity sign-in).",
                         checked = fastHudSessionEnabled,
                         onCheckedChange = onToggleFastHudSession
+                    )
+                    HudToggleRow(
+                        title = "Live step loop (1 move per frame)",
+                        subtitle = "Re-checks a fresh screen after every single action until the goal is done, paused, or unchanged (max 20 steps; auto-stops on Pause or screen off).",
+                        checked = stepLoopEnabled,
+                        onCheckedChange = onToggleStepLoop
                     )
                     HudToggleRow(
                         title = "Per-app memory",

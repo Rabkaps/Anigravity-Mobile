@@ -82,6 +82,7 @@ class FloatingHudController(private val context: Context) {
     private var drawerAppLabel: TextView? = null
     private var drawerStepsContainer: LinearLayout? = null
     private var ttsChip: TextView? = null
+    private var liveChip: TextView? = null
     private var clearDrawingsChip: TextView? = null
     private var openAppChip: TextView? = null
     private var quickInput: EditText? = null
@@ -131,6 +132,7 @@ class FloatingHudController(private val context: Context) {
     }
 
     fun setHiddenForScreenshot(hidden: Boolean): Boolean {
+        if (currentState.docked) return false
         val root = rootContainer ?: return false
         val wasVisible = isWindowAttached && root.visibility == View.VISIBLE
         if (wasVisible || !hidden) {
@@ -426,24 +428,39 @@ class FloatingHudController(private val context: Context) {
                 autoShowHud = currentState.autoShowHud,
                 edgeAura = currentState.edgeAuraEnabled,
                 tapRipple = currentState.tapRippleEnabled,
-                voiceReplies = next
+                voiceReplies = next,
+                stepLoop = currentState.stepLoopEnabled
             )
             if (!next) stopSpeaking()
         }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(5)
+        }
+        val liveBtn = makeChip("Live: Off") {
+            val next = !currentState.stepLoopEnabled
+            OverlayControlBus.updatePreferences(
+                autoShowHud = currentState.autoShowHud,
+                edgeAura = currentState.edgeAuraEnabled,
+                tapRipple = currentState.tapRippleEnabled,
+                voiceReplies = currentState.voiceRepliesEnabled,
+                stepLoop = next
+            )
+            OverlayControlBus.emitCommand(OverlayUserCommand.ToggleStepLoop(next))
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(5)
         }
         val clearBtn = makeChip("Clear") {
             OverlayControlBus.clearAnnotations()
             OverlayControlBus.emitCommand(OverlayUserCommand.ResetHudSession)
         }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(5)
         }
-        val openBtn = makeChip("Open App") {
+        val openBtn = makeChip("App") {
             setTypingFocus(false)
             OverlayControlBus.setExpanded(false)
             OverlayControlBus.emitCommand(OverlayUserCommand.OpenMainApp)
         }
         chipsRow.addView(ttsBtn)
+        chipsRow.addView(liveBtn)
         chipsRow.addView(clearBtn)
         chipsRow.addView(openBtn)
         card.addView(chipsRow)
@@ -500,6 +517,7 @@ class FloatingHudController(private val context: Context) {
         drawerAppLabel = appTv
         drawerStepsContainer = stepsBox
         ttsChip = ttsBtn
+        liveChip = liveBtn
         clearDrawingsChip = clearBtn
         openAppChip = openBtn
         quickInput = input
@@ -611,6 +629,14 @@ class FloatingHudController(private val context: Context) {
             ttsChip?.setTextColor(if (state.voiceRepliesEnabled) theme.onPrimaryArgb else theme.onSurfaceArgb)
             ttsChip?.background = roundedBg(
                 if (state.voiceRepliesEnabled) theme.primaryArgb else chipBg,
+                dp(999).toFloat(),
+                withAlpha(theme.outlineVariantArgb, 120),
+                density
+            )
+            liveChip?.text = if (state.stepLoopEnabled) "Live: On" else "Live: Off"
+            liveChip?.setTextColor(if (state.stepLoopEnabled) theme.onPrimaryArgb else theme.onSurfaceArgb)
+            liveChip?.background = roundedBg(
+                if (state.stepLoopEnabled) theme.primaryArgb else chipBg,
                 dp(999).toFloat(),
                 withAlpha(theme.outlineVariantArgb, 120),
                 density

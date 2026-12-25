@@ -853,6 +853,8 @@ fun ChatScreen(
             onToggleVoiceReplies = viewModel::setOverlayVoiceReplies,
             fastHudSessionEnabled = state.preferences?.overlayFastSession ?: true,
             onToggleFastHudSession = viewModel::setOverlayFastSession,
+            stepLoopEnabled = state.preferences?.overlayStepLoop ?: false,
+            onToggleStepLoop = viewModel::setOverlayStepLoop,
             appMemoryEnabled = state.preferences?.overlayAppMemory ?: true,
             onToggleAppMemory = viewModel::setOverlayAppMemory,
             savedAppMemory = state.overlaySavedAppMemory,

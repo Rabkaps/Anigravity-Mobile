@@ -6,12 +6,14 @@ import com.hambalapps.agymobile.data.engine.FastOverlayCommand
 import com.hambalapps.agymobile.data.engine.InstalledAppEntry
 import com.hambalapps.agymobile.data.engine.clampCalloutPosition
 import com.hambalapps.agymobile.data.engine.computeArrowStart
+import com.hambalapps.agymobile.data.engine.computeFrameFingerprint
 import com.hambalapps.agymobile.data.engine.computeUiTreeSignature
 import com.hambalapps.agymobile.data.engine.findBestMatchingApp
 import com.hambalapps.agymobile.data.engine.formatCompactUiTreeForPrompt
 import com.hambalapps.agymobile.data.engine.isAnnotationExpired
 import com.hambalapps.agymobile.data.engine.matchFastOverlayCommand
 import com.hambalapps.agymobile.data.engine.parseHexColorArgb
+import com.hambalapps.agymobile.data.engine.parseLiveStepDirective
 import com.hambalapps.agymobile.data.engine.pickFastestModelChoice
 import com.hambalapps.agymobile.data.engine.pickLowestEffortChoice
 import com.hambalapps.agymobile.data.engine.snapOrbToHorizontalEdge
@@ -209,5 +211,41 @@ class OverlayLayoutUtilsTest {
 
         assertEquals("low", pickLowestEffortChoice(listOf("high", "medium", "low")))
         assertEquals("minimal", pickLowestEffortChoice(listOf("high", "low", "minimal")))
+    }
+
+    @Test
+    fun parseLiveStepDirective_parsesContinueDoneAndDefaultsToStop() {
+        val cont = parseLiveStepDirective("continue: swiped left")
+        assertTrue(cont.shouldContinue)
+        assertEquals("swiped left", cont.summary)
+
+        val done = parseLiveStepDirective("DONE: Reached target screen")
+        assertFalse(done.shouldContinue)
+        assertEquals("Reached target screen", done.summary)
+
+        val mixed = parseLiveStepDirective("CONTINUE: step 1\nDONE: Finished")
+        assertFalse(mixed.shouldContinue)
+        assertEquals("Finished", mixed.summary)
+
+        val plain = parseLiveStepDirective("Opened settings menu.")
+        assertFalse(plain.shouldContinue)
+        assertEquals("Opened settings menu.", plain.summary)
+
+        val empty = parseLiveStepDirective("   ")
+        assertFalse(empty.shouldContinue)
+        assertEquals("Done", empty.summary)
+    }
+
+    @Test
+    fun computeFrameFingerprint_hashesImageAndFallsBackToUiSignature() {
+        val a1 = computeFrameFingerprint("base64-frame-alpha", "sig-1")
+        val a2 = computeFrameFingerprint("base64-frame-alpha", "sig-2")
+        val b1 = computeFrameFingerprint("base64-frame-beta", "sig-1")
+        val fallback = computeFrameFingerprint(null, "sig-fallback")
+
+        assertEquals(a1, a2)
+        assertFalse(a1 == b1)
+        assertTrue(a1.startsWith("img:"))
+        assertEquals("ui:sig-fallback", fallback)
     }
 }
