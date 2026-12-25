@@ -79,7 +79,8 @@ data class AppPreferences(
     val overlayVoiceReplies: Boolean = false,
     val overlayFastSession: Boolean = true,
     val overlayAppMemory: Boolean = true,
-    val overlayStepLoop: Boolean = false
+    val overlayStepLoop: Boolean = false,
+    val hasSeenWelcomeNotice: Boolean = false
 ) {
     val activeProfile: ConnectionProfile
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
@@ -118,6 +119,7 @@ class SettingsRepository(private val context: Context) {
         val OVERLAY_FAST_SESSION = booleanPreferencesKey("overlay_fast_session")
         val OVERLAY_APP_MEMORY = booleanPreferencesKey("overlay_app_memory")
         val OVERLAY_STEP_LOOP = booleanPreferencesKey("overlay_step_loop")
+        val HAS_SEEN_WELCOME_NOTICE = booleanPreferencesKey("has_seen_welcome_notice")
     }
 
     private val standaloneDefaultCwd = "${context.filesDir.absolutePath}/engine/home"
@@ -191,7 +193,8 @@ class SettingsRepository(private val context: Context) {
             overlayVoiceReplies = prefs[Keys.OVERLAY_VOICE_REPLIES] ?: false,
             overlayFastSession = prefs[Keys.OVERLAY_FAST_SESSION] ?: true,
             overlayAppMemory = prefs[Keys.OVERLAY_APP_MEMORY] ?: true,
-            overlayStepLoop = prefs[Keys.OVERLAY_STEP_LOOP] ?: false
+            overlayStepLoop = prefs[Keys.OVERLAY_STEP_LOOP] ?: false,
+            hasSeenWelcomeNotice = prefs[Keys.HAS_SEEN_WELCOME_NOTICE] ?: false
         )
     }
 
@@ -366,5 +369,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setOverlayStepLoop(enabled: Boolean) {
         context.dataStore.edit { prefs -> prefs[Keys.OVERLAY_STEP_LOOP] = enabled }
+    }
+
+    suspend fun setHasSeenWelcomeNotice(seen: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.HAS_SEEN_WELCOME_NOTICE] = seen }
     }
 }

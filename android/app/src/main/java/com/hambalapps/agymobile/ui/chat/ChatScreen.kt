@@ -875,6 +875,57 @@ fun ChatScreen(
         ActiveSheet.NONE -> Unit
     }
 
+    if (state.preferences != null && !state.preferences.hasSeenWelcomeNotice) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissWelcomeNotice,
+            title = { Text("Welcome to Agy Mobile") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Unofficial, open-source client — not affiliated with Google.",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Agy Mobile runs the official Antigravity CLI (agy) directly on your phone with a native Android interface — no desktop or cloud VM needed. You can also connect it to a remote PC or server using agy-bridge if you want.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Heads up on ARTEMIS (Phone Control):",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "The optional rootless phone-control feature (Accessibility service, Floating HUD, screen highlights, and Live Step Loop) is still under active development and may contain many bugs or rough edges. You can leave it off, toggle it anytime in Floating HUD settings, or tap Pause to take back control immediately.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Built by Rabkaps • github.com/Rabkaps/Antigravity-Mobile",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.openUrlInBrowser("https://github.com/Rabkaps/Antigravity-Mobile", force = true) }
+                ) {
+                    Text("GitHub")
+                }
+            },
+            confirmButton = {
+                Button(onClick = viewModel::dismissWelcomeNotice) {
+                    Text("Got it")
+                }
+            }
+        )
+    }
+
     if (!isCurrentlyDesktop) {
         previewFileRef?.let { ref ->
             FilePreviewSheet(

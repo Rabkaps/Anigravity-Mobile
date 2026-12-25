@@ -14,6 +14,8 @@ In simple words, this apps installs the offical agy cli on Android's native term
 >
 > If you just want a simple, official remote dashboard for your desktop or cloud agents, use Google's app. If you want `agy` running natively on Android with device control, that's what this is for.
 
+> **Heads up on ARTEMIS / phone control:** The built-in ARTEMIS Accessibility control, Floating HUD, Live Step Loop, and per-app memory are still under active development and may contain many bugs or rough edges. Phone control is completely optional — running `agy` locally on Android or connecting to a remote machine works independently if you leave it off.
+
 ## Architecture
 
 - **`bridge/`** — Node.js + TypeScript daemon (`agy-bridge`) & MCP server (`android-control-mcp`), bundled directly inside the APK (`assets/bridge/`):
@@ -54,3 +56,10 @@ The Gradle `syncBridgeAssets` task automatically syncs `bridge/dist/` and `bridg
 cd android
 .\gradlew.bat testDebugUnitTest assembleDebug
 ```
+
+---
+
+## Credits
+
+- **[Google ARTEMIS](https://github.com/google/artemis)** (Apache-2.0) — inspiration for the rootless Accessibility-driven Android UI observation, Set-of-Mark grounding, and semantic device-control architecture.
+- **[Google Antigravity CLI (`agy`)](https://antigravity.google/)** — the official CLI and Agent Client Protocol (ACP) engine wrapped by this app.

@@ -3149,6 +3149,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setOverlayStepLoop(enabled) }
     }
 
+    fun dismissWelcomeNotice() {
+        viewModelScope.launch { settingsRepo.setHasSeenWelcomeNotice(true) }
+    }
+
     fun clearAppMemory(packageName: String) {
         HudMemoryStore.clearApp(packageName)
     }
