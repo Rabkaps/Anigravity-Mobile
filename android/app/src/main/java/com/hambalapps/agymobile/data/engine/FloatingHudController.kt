@@ -130,6 +130,17 @@ class FloatingHudController(private val context: Context) {
         }
     }
 
+    fun setHiddenForScreenshot(hidden: Boolean): Boolean {
+        val root = rootContainer ?: return false
+        val wasVisible = isWindowAttached && root.visibility == View.VISIBLE
+        if (wasVisible || !hidden) {
+            mainHandler.post {
+                root.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+            }
+        }
+        return wasVisible
+    }
+
     private fun ensureWindow() {
         if (isWindowAttached && rootContainer != null) return
         val dm = context.resources.displayMetrics
@@ -423,6 +434,7 @@ class FloatingHudController(private val context: Context) {
         }
         val clearBtn = makeChip("Clear") {
             OverlayControlBus.clearAnnotations()
+            OverlayControlBus.emitCommand(OverlayUserCommand.ResetHudSession)
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
         }
@@ -588,7 +600,9 @@ class FloatingHudController(private val context: Context) {
                 OverlayHudPhase.ERROR -> "ERROR"
                 OverlayHudPhase.IDLE -> "READY"
             }
-            drawerHeaderTitle?.setTextColor(accent)
+            drawerHeaderTitle?.setTextColor(
+                if (state.phase == OverlayHudPhase.IDLE) theme.onSurfaceVariantArgb else accent
+            )
             drawerAppLabel?.text = state.foregroundApp.substringAfterLast('.').ifBlank { "Home" }
             drawerAppLabel?.setTextColor(theme.onSurfaceVariantArgb)
 

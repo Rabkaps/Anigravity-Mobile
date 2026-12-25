@@ -41,7 +41,8 @@ data class UiSnapshot(
     val foregroundPackage: String,
     val screenWidth: Int,
     val screenHeight: Int,
-    val nodes: List<ArtemisUiNode>
+    val nodes: List<ArtemisUiNode>,
+    val keyboardOpen: Boolean = false
 )
 
 data class ArtemisScreenshotResult(
@@ -97,7 +98,11 @@ class ArtemisAccessibilityService : AccessibilityService() {
         if (event == null) return
         lastUiChangeMs = System.currentTimeMillis()
         val pkg = event.packageName?.toString().orEmpty()
-        if (pkg.isNotBlank() && pkg != packageName && pkg != "com.android.systemui") {
+        if (pkg.isNotBlank() &&
+            pkg != packageName &&
+            pkg != "com.android.systemui" &&
+            !isLikelyImePackage(pkg)
+        ) {
             foregroundPackage = pkg
             OverlayControlBus.setForegroundApp(pkg)
         }
@@ -138,18 +143,19 @@ class ArtemisAccessibilityService : AccessibilityService() {
         return dm.widthPixels to dm.heightPixels
     }
 
-    fun captureUiTree(maxNodes: Int = 250): UiSnapshot {
+    fun captureUiTree(maxNodes: Int = 250, includeIme: Boolean = false): UiSnapshot {
         val (screenW, screenH) = getScreenSize()
         val nodes = ArrayList<ArtemisUiNode>()
         val seenKeys = HashSet<String>()
-        var detectedPkg = foregroundPackage
 
-        val roots = collectCandidateRoots()
+        val (roots, resolvedPkg, keyboardOpen) = collectCandidateRoots(includeIme)
+        val detectedPkg = resolvedPkg.ifBlank { foregroundPackage }
+        if (detectedPkg.isNotBlank() && detectedPkg != foregroundPackage && !isLikelyImePackage(detectedPkg)) {
+            foregroundPackage = detectedPkg
+            OverlayControlBus.setForegroundApp(detectedPkg)
+        }
+
         for (root in roots) {
-            val rootPkg = root.packageName?.toString().orEmpty()
-            if (detectedPkg.isBlank() && rootPkg.isNotBlank() && rootPkg != packageName) {
-                detectedPkg = rootPkg
-            }
             traverseNode(
                 node = root,
                 screenW = screenW,
@@ -167,31 +173,101 @@ class ArtemisAccessibilityService : AccessibilityService() {
             foregroundPackage = detectedPkg,
             screenWidth = screenW,
             screenHeight = screenH,
-            nodes = nodes
+            nodes = nodes,
+            keyboardOpen = keyboardOpen
         )
     }
 
-    private fun collectCandidateRoots(): List<AccessibilityNodeInfo> {
-        val result = ArrayList<AccessibilityNodeInfo>()
-        rootInActiveWindow?.let { result.add(it) }
+    private data class CandidateRootsResult(
+        val roots: List<AccessibilityNodeInfo>,
+        val resolvedPackage: String,
+        val keyboardOpen: Boolean
+    )
+
+    private fun collectCandidateRoots(includeIme: Boolean): CandidateRootsResult {
+        val appWindows = ArrayList<Pair<Int, AccessibilityNodeInfo>>()
+        val imeRoots = ArrayList<AccessibilityNodeInfo>()
+        var keyboardOpen = false
+
         runCatching {
             val activeWindows = windows
             if (!activeWindows.isNullOrEmpty()) {
                 for (w in activeWindows) {
-                    if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION ||
-                        w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
-                    ) {
-                        val r = w.root ?: continue
-                        if (result.none { it.windowId == r.windowId }) {
-                            result.add(r)
-                        } else {
-                            safeRecycle(r)
+                    when (w.type) {
+                        AccessibilityWindowInfo.TYPE_INPUT_METHOD -> {
+                            val r = Rect()
+                            w.getBoundsInScreen(r)
+                            if (r.width() > 0 && r.height() > 0) {
+                                keyboardOpen = true
+                            }
+                            if (includeIme) {
+                                w.root?.let { imeRoots.add(it) }
+                            }
+                        }
+                        AccessibilityWindowInfo.TYPE_APPLICATION -> {
+                            val root = w.root ?: continue
+                            val pkg = root.packageName?.toString().orEmpty()
+                            if (pkg == packageName || pkg == "com.android.systemui" || isLikelyImePackage(pkg)) {
+                                safeRecycle(root)
+                                continue
+                            }
+                            appWindows.add(w.layer to root)
                         }
                     }
                 }
             }
         }
-        return result
+
+        // Prefer non-launcher topmost application window over background launcher windows
+        appWindows.sortByDescending { it.first }
+        val nonLauncher = appWindows.filter { (_, r) ->
+            !isLikelyLauncherPackage(r.packageName?.toString().orEmpty())
+        }
+        val chosenApps = if (nonLauncher.isNotEmpty()) nonLauncher else appWindows
+        val result = ArrayList<AccessibilityNodeInfo>()
+        val seenWindowIds = HashSet<Int>()
+
+        var resolvedPkg = ""
+        for ((_, r) in chosenApps) {
+            val pkg = r.packageName?.toString().orEmpty()
+            if (resolvedPkg.isEmpty() && pkg.isNotBlank()) {
+                resolvedPkg = pkg
+            }
+            if (seenWindowIds.add(r.windowId)) {
+                result.add(r)
+            } else {
+                safeRecycle(r)
+            }
+        }
+        // Recycle skipped launcher windows
+        if (nonLauncher.isNotEmpty()) {
+            for ((_, r) in appWindows) {
+                if (isLikelyLauncherPackage(r.packageName?.toString().orEmpty())) {
+                    safeRecycle(r)
+                }
+            }
+        }
+
+        // Fallback to rootInActiveWindow when windows list yielded nothing
+        if (result.isEmpty()) {
+            rootInActiveWindow?.let { root ->
+                val pkg = root.packageName?.toString().orEmpty()
+                if (!isLikelyImePackage(pkg) && pkg != "com.android.systemui") {
+                    if (pkg.isNotBlank() && pkg != packageName) resolvedPkg = pkg
+                    result.add(root)
+                } else {
+                    safeRecycle(root)
+                }
+            }
+        }
+
+        if (includeIme) {
+            for (r in imeRoots) {
+                if (seenWindowIds.add(r.windowId)) result.add(r) else safeRecycle(r)
+            }
+        }
+
+        return CandidateRootsResult(result, resolvedPkg, keyboardOpen)
     }
 
     private fun traverseNode(
@@ -288,8 +364,9 @@ class ArtemisAccessibilityService : AccessibilityService() {
         val errorRef = AtomicReference<String?>(null)
 
         val hidOverlay = annotationOverlay?.setHiddenForScreenshot(true) == true
-        if (hidOverlay) {
-            runCatching { Thread.sleep(45L) }
+        val hidHud = hudController?.setHiddenForScreenshot(true) == true
+        if (hidOverlay || hidHud) {
+            runCatching { Thread.sleep(60L) }
         }
 
         try {
@@ -324,12 +401,13 @@ class ArtemisAccessibilityService : AccessibilityService() {
                 }
             )
         } catch (t: Throwable) {
-            if (hidOverlay) annotationOverlay?.setHiddenForScreenshot(false)
             return null to (t.message ?: "takeScreenshot threw exception")
+        } finally {
+            if (hidOverlay) annotationOverlay?.setHiddenForScreenshot(false)
+            if (hidHud) hudController?.setHiddenForScreenshot(false)
         }
 
         val completed = latch.await(5, TimeUnit.SECONDS)
-        if (hidOverlay) annotationOverlay?.setHiddenForScreenshot(false)
         if (!completed) {
             return null to "takeScreenshot timed out"
         }
@@ -698,13 +776,76 @@ class ArtemisAccessibilityService : AccessibilityService() {
         return ArtemisActionOutcome(ok, if (ok) "Swiped ($x1,$y1) -> ($x2,$y2)" else "Swipe failed", method = "dispatchGesture")
     }
 
-    fun scroll(direction: String, waitSettleMs: Long = 600L): ArtemisActionOutcome {
+    fun gesturePath(
+        points: List<Pair<Float, Float>>,
+        durationMs: Long = 500L,
+        waitSettleMs: Long = 400L
+    ): ArtemisActionOutcome {
+        if (points.size < 2) {
+            return ArtemisActionOutcome(false, "gesturePath requires at least 2 points")
+        }
+        val first = points.first()
+        showTapIndicator(first.first, first.second)
+        val path = Path().apply {
+            moveTo(first.first, first.second)
+            for (i in 1 until points.size) {
+                val p = points[i]
+                lineTo(p.first, p.second)
+            }
+        }
+        val safeDuration = durationMs.coerceIn(80L, 6000L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, safeDuration)
+        val ok = dispatchGestureSync(GestureDescription.Builder().addStroke(stroke).build())
+        if (ok && waitSettleMs > 0) waitForUiSettle(waitSettleMs)
+        return ArtemisActionOutcome(
+            ok = ok,
+            message = if (ok) "Traced gesture path (${points.size} points, ${safeDuration}ms)" else "Gesture path failed",
+            method = "dispatchGesture"
+        )
+    }
+
+    fun scroll(direction: String, waitSettleMs: Long = 600L, elementIndex: Int? = null): ArtemisActionOutcome {
         val dir = direction.trim().lowercase()
         val (w, h) = getScreenSize()
-        val cx = w / 2
-        val cy = h / 2
+        var cx = w / 2
+        var cy = h / 2
+        var areaLeft = 0
+        var areaTop = 0
+        var areaRight = w
+        var areaBottom = h
 
-        if (dir == "down" || dir == "up") {
+        if (elementIndex != null) {
+            val targetSnap = lastSnapshot.getOrNull(elementIndex)
+            if (targetSnap != null && targetSnap.bounds.isValid()) {
+                areaLeft = targetSnap.bounds.left.coerceIn(0, w)
+                areaTop = targetSnap.bounds.top.coerceIn(0, h)
+                areaRight = targetSnap.bounds.right.coerceIn(areaLeft + 1, w)
+                areaBottom = targetSnap.bounds.bottom.coerceIn(areaTop + 1, h)
+                cx = (areaLeft + areaRight) / 2
+                cy = (areaTop + areaBottom) / 2
+                if (dir == "down" || dir == "up") {
+                    val live = findLiveNodeMatching(targetSnap)
+                    if (live != null) {
+                        val action = if (dir == "down") {
+                            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                        } else {
+                            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                        }
+                        val didScroll = try {
+                            live.performAction(action)
+                        } finally {
+                            safeRecycle(live)
+                        }
+                        if (didScroll) {
+                            if (waitSettleMs > 0) waitForUiSettle(waitSettleMs)
+                            return ArtemisActionOutcome(true, "Scrolled element #$elementIndex $dir", method = "ACTION_SCROLL")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (elementIndex == null && (dir == "down" || dir == "up")) {
             val root = rootInActiveWindow
             val scrollable = root?.let { findNodeByPredicate(it) { n -> n.isScrollable } }
             if (scrollable != null) {
@@ -725,11 +866,13 @@ class ArtemisAccessibilityService : AccessibilityService() {
             }
         }
 
+        val spanH = (areaBottom - areaTop).coerceAtLeast(1)
+        val spanW = (areaRight - areaLeft).coerceAtLeast(1)
         return when (dir) {
-            "down" -> swipe(cx, (h * 0.75f).toInt(), cx, (h * 0.25f).toInt(), 350L, waitSettleMs)
-            "up" -> swipe(cx, (h * 0.25f).toInt(), cx, (h * 0.75f).toInt(), 350L, waitSettleMs)
-            "left" -> swipe((w * 0.8f).toInt(), cy, (w * 0.2f).toInt(), cy, 350L, waitSettleMs)
-            "right" -> swipe((w * 0.2f).toInt(), cy, (w * 0.8f).toInt(), cy, 350L, waitSettleMs)
+            "down" -> swipe(cx, areaTop + (spanH * 0.75f).toInt(), cx, areaTop + (spanH * 0.25f).toInt(), 350L, waitSettleMs)
+            "up" -> swipe(cx, areaTop + (spanH * 0.25f).toInt(), cx, areaTop + (spanH * 0.75f).toInt(), 350L, waitSettleMs)
+            "left" -> swipe(areaLeft + (spanW * 0.8f).toInt(), cy, areaLeft + (spanW * 0.2f).toInt(), cy, 350L, waitSettleMs)
+            "right" -> swipe(areaLeft + (spanW * 0.2f).toInt(), cy, areaLeft + (spanW * 0.8f).toInt(), cy, 350L, waitSettleMs)
             else -> ArtemisActionOutcome(false, "Unknown scroll direction: $direction (use up|down|left|right)")
         }
     }
@@ -738,6 +881,7 @@ class ArtemisAccessibilityService : AccessibilityService() {
         text: String,
         index: Int? = null,
         clearFirst: Boolean = true,
+        pressEnter: Boolean = false,
         waitSettleMs: Long = 300L
     ): ArtemisActionOutcome {
         val root = rootInActiveWindow
@@ -777,10 +921,17 @@ class ArtemisAccessibilityService : AccessibilityService() {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
             }
             val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            var enterSent = false
+            if (ok && pressEnter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                enterSent = target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }
             if (ok && waitSettleMs > 0) waitForUiSettle(waitSettleMs)
+            val suffix = if (pressEnter) {
+                if (enterSent) " + IME enter" else " (IME enter unavailable)"
+            } else ""
             ArtemisActionOutcome(
                 ok = ok,
-                message = if (ok) "Typed ${text.length} chars via ACTION_SET_TEXT" else "ACTION_SET_TEXT returned false",
+                message = if (ok) "Typed ${text.length} chars via ACTION_SET_TEXT$suffix" else "ACTION_SET_TEXT returned false",
                 method = "ACTION_SET_TEXT"
             )
         } finally {
@@ -1134,5 +1285,24 @@ class ArtemisAccessibilityService : AccessibilityService() {
             Color.argb(230, 38, 198, 218),  // Cyan
             Color.argb(230, 236, 64, 122)   // Pink
         )
+
+        internal fun isLikelyImePackage(pkg: String): Boolean {
+            val p = pkg.lowercase()
+            return p.contains("inputmethod") ||
+                p.contains("honeyboard") ||
+                p.contains("gboard") ||
+                p.contains("swiftkey") ||
+                p.contains(".latin") ||
+                p.endsWith(".ime") ||
+                p.contains(".ime.")
+        }
+
+        internal fun isLikelyLauncherPackage(pkg: String): Boolean {
+            val p = pkg.lowercase()
+            return p.contains("launcher") ||
+                p.contains("trebuchet") ||
+                p == "com.miui.home" ||
+                p == "com.sec.android.app.launcher"
+        }
     }
 }

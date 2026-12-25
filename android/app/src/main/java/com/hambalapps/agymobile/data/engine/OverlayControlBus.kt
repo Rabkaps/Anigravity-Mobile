@@ -82,6 +82,7 @@ sealed interface OverlayUserCommand {
     data class SubmitPrompt(val text: String, val includeScreenHint: Boolean = true) : OverlayUserCommand
     data object OpenMainApp : OverlayUserCommand
     data object RequestMicPermission : OverlayUserCommand
+    data object ResetHudSession : OverlayUserCommand
 }
 
 /**

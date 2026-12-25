@@ -207,16 +207,21 @@ data class InstalledAppEntry(
 fun formatCompactUiTreeForPrompt(
     foregroundPackage: String,
     nodes: List<ArtemisUiNode>,
-    maxNodes: Int = 60
+    maxNodes: Int = 60,
+    keyboardOpen: Boolean = false
 ): String {
     val appName = foregroundPackage.substringAfterLast('.').ifBlank { "unknown" }
+    val kbSuffix = if (keyboardOpen) "\n[Keyboard open]" else ""
     if (nodes.isEmpty()) {
-        return "[Screen: $appName | 0 visible nodes — call android_observe if visual inspection is needed]"
+        return "[Screen: $appName | 0 visible nodes (sparse/canvas UI — rely on attached screenshot or android_observe for coordinates)]$kbSuffix"
     }
     val sb = StringBuilder()
     val shown = nodes.take(maxNodes.coerceAtLeast(1))
     sb.append("[Screen: ").append(appName).append(" | ").append(nodes.size).append(" nodes")
     if (nodes.size > shown.size) sb.append(" (showing first ").append(shown.size).append(")")
+    if (nodes.size <= 5) {
+        sb.append(" (sparse/canvas UI — rely on attached screenshot or android_observe for coordinates)")
+    }
     sb.append("]")
 
     for (n in shown) {
@@ -234,6 +239,7 @@ fun formatCompactUiTreeForPrompt(
         if (!text.isNullOrEmpty()) sb.append(" \"").append(text).append("\"")
         if (!desc.isNullOrEmpty() && desc != text) sb.append(" desc=\"").append(desc).append("\"")
     }
+    if (keyboardOpen) sb.append("\n[Keyboard open]")
     return sb.toString()
 }
 
@@ -286,7 +292,8 @@ fun findBestMatchingApp(
 }
 
 /**
- * Picks the fastest low-latency model value from ACP `(value, displayName)` choices.
+ * Picks the fastest low-latency model value from ACP `(value, displayName)` choices,
+ * preferring Helium / standard Flash for sharper visual grounding over Hydrogen / Flash-Lite.
  */
 fun pickFastestModelChoice(availableChoices: List<Pair<String, String>>): String? {
     if (availableChoices.isEmpty()) return null
@@ -295,10 +302,12 @@ fun pickFastestModelChoice(availableChoices: List<Pair<String, String>>): String
 
     for ((value, name) in availableChoices) {
         val hay = "$value $name".lowercase()
+        val isFlashLite = hay.contains("flash-lite") || hay.contains("flash_lite") || hay.contains("flash lite")
         var score = 0
-        if (hay.contains("flash-lite") || hay.contains("flash_lite") || hay.contains("flash lite")) score += 100
-        else if (hay.contains("flash")) score += 80
+        if (hay.contains("helium")) score += 95
+        else if (hay.contains("flash") && !isFlashLite) score += 90
         else if (hay.contains("hydrogen")) score += 70
+        else if (isFlashLite) score += 70
         else if (hay.contains("mini") || hay.contains("haiku")) score += 60
 
         if (hay.contains("low")) score += 15

@@ -146,7 +146,7 @@ class OverlayLayoutUtilsTest {
             )
         )
         val formatted = formatCompactUiTreeForPrompt("com.samsung.android.app.contacts", nodes, maxNodes = 1)
-        assertTrue(formatted.contains("[Screen: contacts | 2 nodes (showing first 1)]"))
+        assertTrue(formatted.contains("[Screen: contacts | 2 nodes (showing first 1)"))
         assertTrue(formatted.contains("#0 [EditText, clickable,editable] desc=\"Search contacts\""))
         assertFalse(formatted.contains("Mr. X"))
 
@@ -170,14 +170,43 @@ class OverlayLayoutUtilsTest {
     }
 
     @Test
-    fun pickFastestModelChoice_andLowestEffort_preferLowLatency() {
+    fun formatCompactUiTree_addsSparseHintAndKeyboardOpenLine() {
+        val sparseNode = listOf(
+            ArtemisUiNode(
+                index = 0, id = null, text = null, contentDesc = null,
+                className = "FrameLayout", packageName = "com.example.canvas",
+                clickable = false, scrollable = false, editable = false, checkable = false,
+                checked = null, focused = false, enabled = true,
+                bounds = ArtemisBounds(0, 0, 1080, 2400)
+            )
+        )
+        val sparseFormatted = formatCompactUiTreeForPrompt(
+            foregroundPackage = "com.example.canvas",
+            nodes = sparseNode,
+            maxNodes = 60,
+            keyboardOpen = true
+        )
+        assertTrue(sparseFormatted.contains("sparse/canvas UI"))
+        assertTrue(sparseFormatted.contains("[Keyboard open]"))
+    }
+
+    @Test
+    fun pickFastestModelChoice_andLowestEffort_preferHeliumOverHydrogen() {
         val models = listOf(
             "orchestrator-neon" to "Orchestrator (Neon)",
             "gemini-4-carbon-high" to "Gemini 4 Carbon (High)",
-            "gemini-3-flash-low" to "Gemini 3 Flash (Low)",
+            "gemini-4-hydrogen-low" to "Gemini 4 Hydrogen (Low)",
+            "gemini-4-helium-low" to "Gemini 4 Helium (Low)",
             "gemini-3-flash-lite" to "Gemini 3 Flash Lite"
         )
-        assertEquals("gemini-3-flash-lite", pickFastestModelChoice(models))
+        assertEquals("gemini-4-helium-low", pickFastestModelChoice(models))
+
+        val noHelium = listOf(
+            "gemini-4-carbon-high" to "Gemini 4 Carbon (High)",
+            "gemini-4-hydrogen-low" to "Gemini 4 Hydrogen (Low)"
+        )
+        assertEquals("gemini-4-hydrogen-low", pickFastestModelChoice(noHelium))
+
         assertEquals("low", pickLowestEffortChoice(listOf("high", "medium", "low")))
         assertEquals("minimal", pickLowestEffortChoice(listOf("high", "low", "minimal")))
     }

@@ -309,6 +309,7 @@ object ArtemisBridgeServer {
     }
 
     internal fun executeActionJson(svc: ArtemisAccessibilityService, req: JSONObject): JSONObject {
+        val action = req.optString("action").trim().lowercase()
         val outcome = dispatchAction(svc, req)
         return JSONObject().apply {
             put("ok", outcome.ok)
@@ -317,17 +318,29 @@ object ArtemisBridgeServer {
             if (OverlayControlBus.state.value.isPausedByUser && outcome.method == "paused_gate") {
                 put("paused", true)
             }
+            var postPkg = ArtemisAccessibilityService.foregroundPackage
             if (outcome.ok && req.optBoolean("returnState", true)) {
                 val postSnap = svc.captureUiTree()
+                postPkg = postSnap.foregroundPackage.ifBlank { postPkg }
                 put("foregroundPackage", postSnap.foregroundPackage)
                 put("nodeCount", postSnap.nodes.size)
+                put("keyboardOpen", postSnap.keyboardOpen)
                 put(
                     "screenSummary",
                     formatCompactUiTreeForPrompt(
-                        postSnap.foregroundPackage,
-                        postSnap.nodes,
-                        maxNodes = 60
+                        foregroundPackage = postSnap.foregroundPackage,
+                        nodes = postSnap.nodes,
+                        maxNodes = 60,
+                        keyboardOpen = postSnap.keyboardOpen
                     )
+                )
+            }
+            if (action != "wait_settle") {
+                HudMemoryStore.recordAction(
+                    action = action,
+                    ok = outcome.ok,
+                    summary = outcome.message,
+                    packageName = postPkg
                 )
             }
         }
@@ -426,6 +439,7 @@ object ArtemisBridgeServer {
             "tap" -> "Tapping (${req.optInt("x")}, ${req.optInt("y")})"
             "long_press" -> "Long-pressing screen"
             "swipe" -> "Swiping screen"
+            "gesture_path" -> "Tracing gesture path"
             "scroll" -> "Scrolling ${req.optString("direction", "down")}"
             "scroll_to_text" -> "Finding \"${req.optString("text").take(20)}\""
             "type" -> "Typing text…"
@@ -472,7 +486,31 @@ object ArtemisBridgeServer {
                 req.optLong("durationMs", 300L),
                 waitSettleMs
             )
-            "scroll" -> svc.scroll(req.optString("direction", "down"), waitSettleMs)
+            "gesture_path" -> {
+                val arr = req.optJSONArray("points")
+                val points = if (arr != null) {
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val pt = arr.optJSONObject(i) ?: continue
+                            if (pt.has("x") && pt.has("y")) {
+                                add(pt.optDouble("x").toFloat() to pt.optDouble("y").toFloat())
+                            }
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+                svc.gesturePath(
+                    points = points,
+                    durationMs = req.optLong("durationMs", 500L),
+                    waitSettleMs = waitSettleMs
+                )
+            }
+            "scroll" -> svc.scroll(
+                direction = req.optString("direction", "down"),
+                waitSettleMs = waitSettleMs,
+                elementIndex = if (req.has("index") && !req.isNull("index")) req.optInt("index") else null
+            )
             "scroll_to_text" -> svc.scrollToText(
                 query = req.optString("text"),
                 direction = req.optString("direction", "down"),
@@ -484,6 +522,7 @@ object ArtemisBridgeServer {
                 text = req.optString("text"),
                 index = if (req.has("index") && !req.isNull("index")) req.optInt("index") else null,
                 clearFirst = req.optBoolean("clearFirst", true),
+                pressEnter = req.optBoolean("pressEnter", false),
                 waitSettleMs = waitSettleMs
             )
             "global" -> svc.globalAction(req.optString("name"), waitSettleMs)

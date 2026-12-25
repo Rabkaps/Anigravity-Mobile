@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ClearAll
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Pause
@@ -25,11 +26,13 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +65,12 @@ fun OverlayControlSheet(
     onToggleVoiceReplies: (Boolean) -> Unit,
     fastHudSessionEnabled: Boolean = true,
     onToggleFastHudSession: (Boolean) -> Unit = {},
+    appMemoryEnabled: Boolean = true,
+    onToggleAppMemory: (Boolean) -> Unit = {},
+    savedAppMemory: Map<String, List<String>> = emptyMap(),
+    onClearAppMemory: (String) -> Unit = {},
+    onClearAllAppMemory: () -> Unit = {},
+    onResetHudSession: () -> Unit = {},
     onOpenAccessibilitySettings: () -> Unit,
     onOpenAppInfoSettings: () -> Unit,
     onDismiss: () -> Unit,
@@ -312,10 +321,16 @@ fun OverlayControlSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     HudToggleRow(
-                        title = "Fast HUD session (Flash)",
-                        subtitle = "Runs Floating HUD tasks in a clean low-latency side session with live screen pre-loading and auto-selected Flash/low thinking (uses your Antigravity sign-in).",
+                        title = "Fast HUD session (Helium / Flash)",
+                        subtitle = "Runs Floating HUD tasks in a low-latency side session with live screen pre-loading, smart rollover, and auto-selected Helium/Flash low thinking (uses your Antigravity sign-in).",
                         checked = fastHudSessionEnabled,
                         onCheckedChange = onToggleFastHudSession
+                    )
+                    HudToggleRow(
+                        title = "Per-app memory",
+                        subtitle = "Remember short user-taught rules and UI landmarks per app across sessions. Saved notes never contain URLs, phone numbers, or sensitive codes.",
+                        checked = appMemoryEnabled,
+                        onCheckedChange = onToggleAppMemory
                     )
                     HudToggleRow(
                         title = "Auto-show HUD when agent acts",
@@ -341,6 +356,91 @@ fun OverlayControlSheet(
                         checked = tapRippleEnabled,
                         onCheckedChange = onToggleTapRipple
                     )
+                }
+            }
+
+            // Memory Management Section
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "SESSION & APP MEMORY",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = onResetHudSession) {
+                        Text("Reset Session")
+                    }
+                    if (savedAppMemory.isNotEmpty()) {
+                        TextButton(onClick = onClearAllAppMemory) {
+                            Text("Clear All")
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = M3ExpressiveShape.LargeIncreased,
+                color = MaterialTheme.colorScheme.surfaceContainerLow
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (savedAppMemory.isEmpty()) {
+                        Text(
+                            text = if (appMemoryEnabled) {
+                                "No saved per-app notes yet. Teach the HUD a preference or landmark while controlling an app and it will appear here."
+                            } else {
+                                "Per-app memory is off. Notes are kept only for the active HUD session."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        savedAppMemory.entries.forEach { (pkg, notes) ->
+                            val shortApp = pkg.substringAfterLast('.').ifBlank { pkg }
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = M3ExpressiveShape.Medium,
+                                color = MaterialTheme.colorScheme.surfaceContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = shortApp,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                        notes.forEach { note ->
+                                            Text(
+                                                text = "• $note",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = { onClearAppMemory(pkg) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Clear notes for $shortApp"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

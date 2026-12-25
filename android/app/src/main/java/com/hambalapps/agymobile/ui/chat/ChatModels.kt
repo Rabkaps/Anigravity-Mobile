@@ -289,6 +289,8 @@ data class ChatUiState(
     val overlayPausedByUser: Boolean = false,
     val overlayHudCaption: String = "Ready",
     val overlayAnnotationCount: Int = 0,
+    val overlaySessionNoteCount: Int = 0,
+    val overlaySavedAppMemory: Map<String, List<String>> = emptyMap(),
     val standaloneAgyVersion: String? = null,
     val standaloneProgress: Float? = null,
     val standaloneStatus: String? = null,

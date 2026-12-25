@@ -22,6 +22,19 @@ data class McpHttpReply(
     val sessionId: String? = null
 )
 
+internal data class SwipeArgs(
+    val x1: Int,
+    val y1: Int,
+    val x2: Int,
+    val y2: Int,
+    val durationMs: Long
+)
+
+internal sealed interface SwipeArgsResult {
+    data class Valid(val args: SwipeArgs) : SwipeArgsResult
+    data class Invalid(val error: String) : SwipeArgsResult
+}
+
 /**
  * Native Kotlin MCP Streamable HTTP (`POST /mcp`) handler embedded inside [ArtemisBridgeServer].
  * Eliminates the fragile Node.js / `node_modules` stdio middleman so `agy` gets all 17
@@ -149,6 +162,10 @@ object ArtemisMcpHandler {
             return textResult(hudPayload.toString(2), isError = false)
         }
 
+        if (name == "android_memory") {
+            return handleMemoryTool(args)
+        }
+
         if (svc == null) {
             return textResult(
                 "Antigravity ARTEMIS Control Accessibility Service is not enabled. Ask the user to enable it in Android Accessibility Settings (Customizations → MCP & CLI).",
@@ -158,18 +175,28 @@ object ArtemisMcpHandler {
 
         return when (name) {
             "android_ui_tree" -> {
-                val snap = svc.captureUiTree()
-                val summary = formatCompactUiTreeForPrompt(snap.foregroundPackage, snap.nodes, maxNodes = 80)
-                val nodesArr = JSONArray()
-                snap.nodes.forEach { nodesArr.put(it.toJson()) }
+                val includeNodes = args.optBoolean("includeNodes", false)
+                val includeIme = args.optBoolean("includeIme", false)
+                val snap = svc.captureUiTree(includeIme = includeIme)
+                val summary = formatCompactUiTreeForPrompt(
+                    foregroundPackage = snap.foregroundPackage,
+                    nodes = snap.nodes,
+                    maxNodes = 80,
+                    keyboardOpen = snap.keyboardOpen
+                )
                 val meta = JSONObject().apply {
                     put("backend", "artemis_accessibility")
                     put("foregroundPackage", snap.foregroundPackage)
                     put("screenWidth", snap.screenWidth)
                     put("screenHeight", snap.screenHeight)
                     put("nodeCount", snap.nodes.size)
+                    put("keyboardOpen", snap.keyboardOpen)
                     put("screenSummary", summary)
-                    put("nodes", nodesArr)
+                    if (includeNodes) {
+                        val nodesArr = JSONArray()
+                        snap.nodes.forEach { nodesArr.put(it.toJson()) }
+                        put("nodes", nodesArr)
+                    }
                 }
                 textResult(meta.toString(2), isError = false)
             }
@@ -177,7 +204,9 @@ object ArtemisMcpHandler {
             "android_observe" -> {
                 val annotateSom = args.optBoolean("annotateSom", true)
                 val includeScreenshot = args.optBoolean("includeScreenshot", true)
-                val maxWidth = args.optInt("maxWidth", 720).coerceIn(320, 1440)
+                val includeNodes = args.optBoolean("includeNodes", false)
+                val maxWidth = args.optInt("maxWidth", 540).coerceIn(320, 1440)
+                val quality = args.optInt("quality", 65).coerceIn(30, 95)
                 val snap = svc.captureUiTree()
                 val appLabel = snap.foregroundPackage.substringAfterLast('.').ifBlank { "screen" }
                 OverlayControlBus.updateStep(
@@ -194,9 +223,10 @@ object ArtemisMcpHandler {
                         annotateSom = annotateSom,
                         nodes = snap.nodes,
                         maxWidth = maxWidth,
-                        quality = 75
+                        quality = quality
                     )
                     if (shot != null) {
+                        HudMemoryStore.recordScreenshot()
                         content.put(
                             JSONObject()
                                 .put("type", "image")
@@ -208,26 +238,44 @@ object ArtemisMcpHandler {
                     }
                 }
 
-                val nodesArr = JSONArray()
-                snap.nodes.forEach { nodesArr.put(it.toJson()) }
                 val meta = JSONObject().apply {
                     put("backend", "artemis_accessibility")
                     put("foregroundPackage", snap.foregroundPackage)
                     put("screenWidth", snap.screenWidth)
                     put("screenHeight", snap.screenHeight)
                     put("nodeCount", snap.nodes.size)
-                    put("screenSummary", formatCompactUiTreeForPrompt(snap.foregroundPackage, snap.nodes, maxNodes = 80))
+                    put("keyboardOpen", snap.keyboardOpen)
+                    put(
+                        "screenSummary",
+                        formatCompactUiTreeForPrompt(
+                            foregroundPackage = snap.foregroundPackage,
+                            nodes = snap.nodes,
+                            maxNodes = 80,
+                            keyboardOpen = snap.keyboardOpen
+                        )
+                    )
                     if (!shotError.isNullOrBlank()) put("screenshotNote", shotError)
-                    put("nodes", nodesArr)
+                    if (includeNodes) {
+                        val nodesArr = JSONArray()
+                        snap.nodes.forEach { nodesArr.put(it.toJson()) }
+                        put("nodes", nodesArr)
+                    }
                 }
                 content.put(JSONObject().put("type", "text").put("text", meta.toString(2)))
                 JSONObject().put("content", content).put("isError", false)
             }
 
             "android_open_app" -> {
+                val query = resolveOpenAppQuery(args)
+                if (query.isEmpty()) {
+                    return textResult(
+                        "Missing app query. Expected schema: {\"query\": string} (aliases: appName, name, app, packageName).",
+                        isError = true
+                    )
+                }
                 val req = JSONObject()
                     .put("action", "open_app")
-                    .put("query", args.optString("query"))
+                    .put("query", query)
                 val res = ArtemisBridgeServer.executeActionJson(svc, req)
                 textResult(res.toString(2), isError = !res.optBoolean("ok", false))
             }
@@ -245,9 +293,16 @@ object ArtemisMcpHandler {
             }
 
             "android_tap_element" -> {
+                val idx = resolveElementIndex(args)
+                if (idx == null || idx < 0) {
+                    return textResult(
+                        "Missing or invalid element index. Expected schema: {\"index\": int, \"waitSettleMs\"?: int}.",
+                        isError = true
+                    )
+                }
                 val req = JSONObject()
                     .put("action", "tap_element")
-                    .put("index", args.optInt("index", -1))
+                    .put("index", idx)
                     .put("waitSettleMs", args.optLong("waitSettleMs", 500L))
                 val res = ArtemisBridgeServer.executeActionJson(svc, req)
                 textResult(res.toString(2), isError = !res.optBoolean("ok", false))
@@ -273,6 +328,12 @@ object ArtemisMcpHandler {
             }
 
             "android_tap" -> {
+                if (!hasValidXY(args)) {
+                    return textResult(
+                        "Missing coordinates. Expected schema: {\"x\": int, \"y\": int, \"waitSettleMs\"?: int}.",
+                        isError = true
+                    )
+                }
                 val req = JSONObject()
                     .put("action", "tap")
                     .put("x", args.optInt("x"))
@@ -283,6 +344,12 @@ object ArtemisMcpHandler {
             }
 
             "android_long_press" -> {
+                if (!hasValidXY(args)) {
+                    return textResult(
+                        "Missing coordinates. Expected schema: {\"x\": int, \"y\": int, \"durationMs\"?: int}.",
+                        isError = true
+                    )
+                }
                 val req = JSONObject()
                     .put("action", "long_press")
                     .put("x", args.optInt("x"))
@@ -293,13 +360,37 @@ object ArtemisMcpHandler {
             }
 
             "android_swipe" -> {
+                val swipe = when (val resolved = resolveSwipeArgs(args)) {
+                    is SwipeArgsResult.Valid -> resolved.args
+                    is SwipeArgsResult.Invalid -> return textResult(resolved.error, isError = true)
+                }
                 val req = JSONObject()
                     .put("action", "swipe")
-                    .put("x1", args.optInt("x1"))
-                    .put("y1", args.optInt("y1"))
-                    .put("x2", args.optInt("x2"))
-                    .put("y2", args.optInt("y2"))
-                    .put("durationMs", args.optLong("durationMs", 300L))
+                    .put("x1", swipe.x1)
+                    .put("y1", swipe.y1)
+                    .put("x2", swipe.x2)
+                    .put("y2", swipe.y2)
+                    .put("durationMs", swipe.durationMs)
+                    .put("waitSettleMs", args.optLong("waitSettleMs", 400L))
+                val res = ArtemisBridgeServer.executeActionJson(svc, req)
+                textResult(res.toString(2), isError = !res.optBoolean("ok", false))
+            }
+
+            "android_gesture_path" -> {
+                val points = resolveGesturePathPoints(args)
+                    ?: return textResult(
+                        "Invalid gesture path. Expected schema: {\"points\": [{\"x\": int, \"y\": int}, ...], \"durationMs\"?: int} with at least 2 points.",
+                        isError = true
+                    )
+                val ptsArr = JSONArray()
+                points.forEach { (px, py) ->
+                    ptsArr.put(JSONObject().put("x", px.toDouble()).put("y", py.toDouble()))
+                }
+                val req = JSONObject()
+                    .put("action", "gesture_path")
+                    .put("points", ptsArr)
+                    .put("durationMs", resolveDurationMs(args, defaultMs = 500L))
+                    .put("waitSettleMs", args.optLong("waitSettleMs", 400L))
                 val res = ArtemisBridgeServer.executeActionJson(svc, req)
                 textResult(res.toString(2), isError = !res.optBoolean("ok", false))
             }
@@ -309,6 +400,7 @@ object ArtemisMcpHandler {
                     .put("action", "scroll")
                     .put("direction", args.optString("direction", "down"))
                     .put("waitSettleMs", args.optLong("waitSettleMs", 450L))
+                resolveElementIndex(args)?.let { req.put("index", it) }
                 val res = ArtemisBridgeServer.executeActionJson(svc, req)
                 textResult(res.toString(2), isError = !res.optBoolean("ok", false))
             }
@@ -318,9 +410,8 @@ object ArtemisMcpHandler {
                     .put("action", "type")
                     .put("text", args.optString("text"))
                     .put("clearFirst", args.optBoolean("clearFirst", true))
-                if (args.has("index") && !args.isNull("index")) {
-                    req.put("index", args.optInt("index"))
-                }
+                    .put("pressEnter", args.optBoolean("pressEnter", false) || args.optBoolean("submit", false))
+                resolveElementIndex(args)?.let { req.put("index", it) }
                 val res = ArtemisBridgeServer.executeActionJson(svc, req)
                 textResult(res.toString(2), isError = !res.optBoolean("ok", false))
             }
@@ -347,6 +438,183 @@ object ArtemisMcpHandler {
 
             else -> textResult("Unknown tool: $name", isError = true)
         }
+    }
+
+    private fun handleMemoryTool(args: JSONObject): JSONObject {
+        val action = args.optString("action").trim().lowercase().ifEmpty { "list" }
+        val scope = args.optString("scope").trim().lowercase().ifEmpty { "session" }
+        val pkg = args.optString("packageName").trim()
+            .ifEmpty { ArtemisAccessibilityService.foregroundPackage }
+
+        return when (action) {
+            "save" -> {
+                val note = args.optString("note")
+                val (ok, msg) = HudMemoryStore.saveNote(scope = scope, packageName = pkg, note = note)
+                if (ok) {
+                    val shortApp = pkg.substringAfterLast('.').ifBlank { "session" }
+                    val label = if (scope == "app") "Saved note · $shortApp" else "Saved session note"
+                    OverlayControlBus.updateStep(
+                        phase = OverlayHudPhase.ACTING,
+                        caption = label,
+                        recordHistory = true,
+                        autoShowIfEnabled = false
+                    )
+                }
+                textResult(JSONObject().put("ok", ok).put("message", msg).toString(2), isError = !ok)
+            }
+            "list" -> {
+                val data = HudMemoryStore.listNotes(packageName = pkg.ifEmpty { null })
+                textResult(data.toString(2), isError = false)
+            }
+            "clear" -> {
+                if (scope == "app" && pkg.isNotEmpty()) {
+                    HudMemoryStore.clearApp(pkg)
+                    textResult(JSONObject().put("ok", true).put("message", "Cleared app notes for $pkg").toString(2), isError = false)
+                } else {
+                    HudMemoryStore.clearSession()
+                    textResult(JSONObject().put("ok", true).put("message", "Cleared session memory").toString(2), isError = false)
+                }
+            }
+            else -> textResult(
+                "Unknown android_memory action \"$action\". Expected schema: {\"action\": \"save\"|\"list\"|\"clear\", \"scope\"?: \"session\"|\"app\", \"note\"?: string, \"packageName\"?: string}.",
+                isError = true
+            )
+        }
+    }
+
+    internal fun hasValidXY(args: JSONObject): Boolean {
+        return args.has("x") && !args.isNull("x") && args.has("y") && !args.isNull("y")
+    }
+
+    internal fun resolveDurationMs(args: JSONObject, defaultMs: Long = 300L): Long {
+        return when {
+            args.has("durationMs") && !args.isNull("durationMs") -> args.optLong("durationMs", defaultMs)
+            args.has("duration") && !args.isNull("duration") -> args.optLong("duration", defaultMs)
+            else -> defaultMs
+        }
+    }
+
+    internal fun resolveSwipeArgs(args: JSONObject): SwipeArgsResult {
+        val map = HashMap<String, Any?>()
+        val keys = args.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            map[k] = if (args.isNull(k)) null else args.opt(k)
+        }
+        return resolveSwipeArgsFromMap(map)
+    }
+
+    internal fun resolveSwipeArgsFromMap(args: Map<String, Any?>): SwipeArgsResult {
+        fun firstInt(vararg keys: String): Int? {
+            for (k in keys) {
+                val raw = args[k] ?: continue
+                when (raw) {
+                    is Number -> {
+                        val d = raw.toDouble()
+                        if (!d.isNaN()) return d.toInt()
+                    }
+                    is String -> raw.toDoubleOrNull()?.let { if (!it.isNaN()) return it.toInt() }
+                }
+            }
+            return null
+        }
+
+        val x1 = firstInt("x1", "startX", "fromX")
+        val y1 = firstInt("y1", "startY", "fromY")
+        val x2 = firstInt("x2", "endX", "toX")
+        val y2 = firstInt("y2", "endY", "toY")
+        if (x1 == null || y1 == null || x2 == null || y2 == null) {
+            return SwipeArgsResult.Invalid(
+                "Missing swipe coordinates. Expected schema: {\"x1\": int, \"y1\": int, \"x2\": int, \"y2\": int, \"durationMs\"?: int}."
+            )
+        }
+        if (x1 == x2 && y1 == y2) {
+            return SwipeArgsResult.Invalid(
+                "Zero-length swipe ($x1,$y1) -> ($x2,$y2) rejected. Provide distinct start and end coordinates matching {\"x1\": int, \"y1\": int, \"x2\": int, \"y2\": int}."
+            )
+        }
+        val durationMs = when (val d = args["durationMs"] ?: args["duration"]) {
+            is Number -> d.toLong()
+            is String -> d.toLongOrNull() ?: 300L
+            else -> 300L
+        }
+        return SwipeArgsResult.Valid(SwipeArgs(x1, y1, x2, y2, durationMs))
+    }
+
+    internal fun resolveOpenAppQuery(args: JSONObject): String {
+        val map = HashMap<String, Any?>()
+        val keys = args.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            map[k] = if (args.isNull(k)) null else args.opt(k)
+        }
+        return resolveOpenAppQueryFromMap(map)
+    }
+
+    internal fun resolveOpenAppQueryFromMap(args: Map<String, Any?>): String {
+        val keys = listOf("query", "appName", "name", "app", "packageName")
+        for (k in keys) {
+            val v = args[k]?.toString()?.trim().orEmpty()
+            if (v.isNotEmpty()) return v
+        }
+        return ""
+    }
+
+    internal fun resolveElementIndex(args: JSONObject): Int? {
+        val map = HashMap<String, Any?>()
+        val keys = args.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            map[k] = if (args.isNull(k)) null else args.opt(k)
+        }
+        return resolveElementIndexFromMap(map)
+    }
+
+    internal fun resolveElementIndexFromMap(args: Map<String, Any?>): Int? {
+        val raw = args["index"] ?: args["elementIndex"] ?: return null
+        val parsed = when (raw) {
+            is Number -> raw.toInt()
+            is String -> raw.toIntOrNull()
+            else -> null
+        }
+        return parsed?.takeIf { it >= 0 }
+    }
+
+    internal fun resolveGesturePathPoints(args: JSONObject): List<Pair<Float, Float>>? {
+        val arr = args.optJSONArray("points") ?: return null
+        val rawList = ArrayList<Map<String, Any?>>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            rawList.add(
+                mapOf(
+                    "x" to if (obj.isNull("x")) null else obj.opt("x"),
+                    "y" to if (obj.isNull("y")) null else obj.opt("y")
+                )
+            )
+        }
+        return resolveGesturePathPointsFromList(rawList)
+    }
+
+    internal fun resolveGesturePathPointsFromList(points: List<Map<String, Any?>>): List<Pair<Float, Float>>? {
+        val out = ArrayList<Pair<Float, Float>>(points.size)
+        for (obj in points) {
+            val rx = obj["x"] ?: continue
+            val ry = obj["y"] ?: continue
+            val x = when (rx) {
+                is Number -> rx.toDouble()
+                is String -> rx.toDoubleOrNull() ?: Double.NaN
+                else -> Double.NaN
+            }
+            val y = when (ry) {
+                is Number -> ry.toDouble()
+                is String -> ry.toDoubleOrNull() ?: Double.NaN
+                else -> Double.NaN
+            }
+            if (!x.isNaN() && !y.isNaN()) {
+                out.add(x.toFloat() to y.toFloat())
+            }
+        }
+        return if (out.size >= 2) out else null
     }
 
     private fun successResponse(id: Any, result: JSONObject): JSONObject =
@@ -397,17 +665,22 @@ object ArtemisMcpHandler {
         put(
             toolDef(
                 "android_ui_tree",
-                "Fastest (~30ms) way to inspect native Android screens: returns compact indexed UI nodes and screenSummary. Prefer over android_observe for native apps."
+                "Fastest (~30ms) way to inspect native Android screens: returns compact screenSummary and keyboardOpen. Prefer over android_observe for native apps.",
+                JSONObject()
+                    .put("includeNodes", prop("boolean", "Include raw nodes JSON array (default false)"))
+                    .put("includeIme", prop("boolean", "Include soft keyboard nodes (default false)"))
             )
         )
         put(
             toolDef(
                 "android_observe",
-                "Multimodal observation returning a Set-of-Mark annotated screenshot (numbered boxes [0], [1], ...) plus indexed UI nodes. Use when visual/image grounding is needed.",
+                "Multimodal observation returning a Set-of-Mark annotated screenshot (numbered boxes [0], [1], ...) plus screenSummary. Use when visual/image grounding is needed.",
                 JSONObject()
                     .put("annotateSom", prop("boolean", "Overlay numbered Set-of-Mark badges (default true)"))
                     .put("includeScreenshot", prop("boolean", "Include JPEG screenshot (default true)"))
-                    .put("maxWidth", prop("integer", "Max screenshot width in px (320-1440, default 720)"))
+                    .put("includeNodes", prop("boolean", "Include raw nodes JSON array (default false)"))
+                    .put("maxWidth", prop("integer", "Max screenshot width in px (320-1440, default 540)"))
+                    .put("quality", prop("integer", "JPEG quality (30-95, default 65)"))
             )
         )
         put(
@@ -486,7 +759,7 @@ object ArtemisMcpHandler {
         put(
             toolDef(
                 "android_swipe",
-                "Swipe from (x1, y1) to (x2, y2).",
+                "Swipe from (x1, y1) to (x2, y2). Rejects missing or zero-length swipes.",
                 JSONObject()
                     .put("x1", prop("integer", "Start X"))
                     .put("y1", prop("integer", "Start Y"))
@@ -498,10 +771,27 @@ object ArtemisMcpHandler {
         )
         put(
             toolDef(
+                "android_gesture_path",
+                "Trace a continuous multi-point gesture path across 2 or more coordinates in one smooth stroke.",
+                JSONObject()
+                    .put(
+                        "points",
+                        JSONObject()
+                            .put("type", "array")
+                            .put("description", "Ordered array of {\"x\": int, \"y\": int} points (min 2)")
+                    )
+                    .put("durationMs", prop("integer", "Total stroke duration in ms (default 500)"))
+                    .put("waitSettleMs", prop("integer", "Wait after gesture (default 400)")),
+                listOf("points")
+            )
+        )
+        put(
+            toolDef(
                 "android_scroll",
-                "Scroll screen up, down, left, or right. Returns updated screenSummary.",
+                "Scroll screen or an indexed scrollable container up, down, left, or right. Returns updated screenSummary.",
                 JSONObject()
                     .put("direction", prop("string", "up, down, left, or right"))
+                    .put("index", prop("integer", "Optional scrollable element index"))
                     .put("waitSettleMs", prop("integer", "Wait after scroll (default 450)")),
                 listOf("direction")
             )
@@ -513,8 +803,21 @@ object ArtemisMcpHandler {
                 JSONObject()
                     .put("text", prop("string", "Text to enter"))
                     .put("index", prop("integer", "Optional editable element index"))
-                    .put("clearFirst", prop("boolean", "Replace existing text (default true)")),
+                    .put("clearFirst", prop("boolean", "Replace existing text (default true)"))
+                    .put("pressEnter", prop("boolean", "Submit with IME enter/search action after typing (default false)")),
                 listOf("text")
+            )
+        )
+        put(
+            toolDef(
+                "android_memory",
+                "Save, list, or clear short reference notes (max 120 chars, no URLs/phone numbers/codes) for the current session or active app. Only save when the user teaches a preference/rule or a reusable UI landmark is confirmed.",
+                JSONObject()
+                    .put("action", prop("string", "save, list, or clear"))
+                    .put("scope", prop("string", "session or app (default session)"))
+                    .put("note", prop("string", "Short 1-line note when action=save"))
+                    .put("packageName", prop("string", "Optional package name (defaults to foreground app)")),
+                listOf("action")
             )
         )
         put(
