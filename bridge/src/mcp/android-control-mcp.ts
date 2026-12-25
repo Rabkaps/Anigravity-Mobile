@@ -2,10 +2,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { ArtemisClient } from "./artemis-client.js";
 import { PrivilegeBackend } from "./privilege-backend.js";
 import { parseUiTreeXml } from "./ui-tree-parser.js";
 
 const backend = new PrivilegeBackend();
+const artemis = new ArtemisClient();
 
 function shellQuote(arg: string): string {
   return "'" + arg.replaceAll("'", "'\\''") + "'";
@@ -27,45 +29,51 @@ async function requireElevatedOrExplain(actionName: string): Promise<string | nu
     return null;
   }
   return (
-    `Action "${actionName}" requires root (su) or Shizuku (rish), ` +
-    `but detected privilege level is "${level}". ` +
-    `Grant su or start Shizuku and link rish in Termux.`
+    `Action "${actionName}" requires Antigravity ARTEMIS Accessibility (rootless), ` +
+    `root (su), or Shizuku (rish), but detected privilege level is "${level}" and Accessibility is disabled. ` +
+    `Enable Antigravity ARTEMIS Control in Accessibility Settings, or grant su / Shizuku.`
   );
 }
 
+const KEYEVENT_TO_GLOBAL: Record<string, string> = {
+  KEYCODE_BACK: "back",
+  KEYCODE_HOME: "home",
+  KEYCODE_APP_SWITCH: "recents",
+};
+
 const server = new McpServer({
   name: "android-control-mcp",
-  version: "1.0.0",
+  version: "1.1.0",
 });
 
 server.tool(
   "android_status",
-  "Get active Android privilege backend (root/shizuku/termux-api/none), foreground app, and battery state.",
+  "Get active Android control backends (ARTEMIS Accessibility + root/shizuku/termux-api/none), foreground app, and battery state.",
   {},
   async () => {
-    const privilegeLevel = await backend.detect(true);
+    const [privilegeLevel, artemisStatus] = await Promise.all([
+      backend.detect(true),
+      artemis.getStatus(),
+    ]);
+
+    const statusPayload: Record<string, unknown> = {
+      accessibilityEnabled: artemisStatus?.connected ?? false,
+      canTakeScreenshot: artemisStatus?.canTakeScreenshot ?? false,
+      foregroundPackage: artemisStatus?.foregroundPackage || undefined,
+      privilegeLevel,
+    };
+
     if (privilegeLevel === "root" || privilegeLevel === "shizuku") {
       const [focus, battery, props] = await Promise.all([
         backend.execPrivileged("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | head -n 4"),
         backend.execPrivileged("dumpsys battery | head -n 15"),
         backend.execPrivileged("getprop ro.product.model; getprop ro.build.version.release"),
       ]);
+      statusPayload.device = props.stdout.trim().split("\n");
+      statusPayload.focus = focus.stdout.trim();
+      statusPayload.battery = battery.stdout.trim();
       return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify(
-              {
-                privilegeLevel,
-                device: props.stdout.trim().split("\n"),
-                focus: focus.stdout.trim(),
-                battery: battery.stdout.trim(),
-              },
-              null,
-              2
-            ),
-          },
-        ],
+        content: [{ type: "text", text: JSON.stringify(statusPayload, null, 2) }],
       };
     }
 
@@ -73,30 +81,339 @@ server.tool(
       privilegeLevel === "termux-api"
         ? await backend.execPrivileged("termux-battery-status")
         : null;
+    statusPayload.battery =
+      batteryFallback?.stdout.trim() || "unavailable without su/shizuku/termux-api";
 
+    return {
+      content: [{ type: "text", text: JSON.stringify(statusPayload, null, 2) }],
+    };
+  }
+);
+
+server.tool(
+  "android_observe",
+  "Single-call ARTEMIS multimodal observation: returns a Set-of-Mark annotated screenshot (numbered bounding boxes [0], [1], ...) plus the indexed UI node list. Works rootless via AccessibilityService, falling back to su/Shizuku if needed.",
+  {
+    annotateSom: z.boolean().default(true),
+    includeScreenshot: z.boolean().default(true),
+    maxWidth: z.number().int().min(320).max(1440).default(720),
+  },
+  async ({ annotateSom, includeScreenshot, maxWidth }) => {
+    const obs = await artemis.observe({ annotateSom, includeScreenshot, maxWidth });
+    if (obs?.ok) {
+      const content: Array<
+        | { type: "image"; data: string; mimeType: string }
+        | { type: "text"; text: string }
+      > = [];
+
+      if (obs.screenshotBase64 && obs.mimeType) {
+        content.push({
+          type: "image",
+          data: obs.screenshotBase64,
+          mimeType: obs.mimeType,
+        });
+      } else if (includeScreenshot) {
+        const level = await backend.detect();
+        if (level === "root" || level === "shizuku") {
+          const shot = await backend.execPrivilegedBinary("screencap -p");
+          if (shot.exitCode === 0 && shot.stdout.length > 0) {
+            content.push({
+              type: "image",
+              data: shot.stdout.toString("base64"),
+              mimeType: "image/png",
+            });
+          }
+        }
+      }
+
+      const meta = {
+        backend: "artemis_accessibility",
+        foregroundPackage: obs.foregroundPackage,
+        screenWidth: obs.screenWidth,
+        screenHeight: obs.screenHeight,
+        nodeCount: obs.nodeCount,
+        ...(obs.screenshotError && !obs.screenshotBase64
+          ? { screenshotNote: obs.screenshotError }
+          : {}),
+        nodes: obs.nodes,
+      };
+      content.push({ type: "text", text: JSON.stringify(meta, null, 2) });
+      return { content };
+    }
+
+    // Fallback to PrivilegeBackend (screencap + uiautomator dump)
+    const blocked = await requireElevatedOrExplain("android_observe");
+    if (blocked) {
+      return { content: [{ type: "text", text: blocked }], isError: true };
+    }
+
+    const dumpPath = `/data/local/tmp/agy_ui_dump_${process.pid}_${Date.now()}.xml`;
+    const [shot, tree] = await Promise.all([
+      includeScreenshot ? backend.execPrivilegedBinary("screencap -p") : Promise.resolve(null),
+      backend.execPrivileged(
+        `uiautomator dump ${dumpPath} >/dev/null 2>&1 && cat ${dumpPath}; rm -f ${dumpPath}`
+      ),
+    ]);
+
+    const content: Array<
+      | { type: "image"; data: string; mimeType: string }
+      | { type: "text"; text: string }
+    > = [];
+
+    if (shot && shot.exitCode === 0 && shot.stdout.length > 0) {
+      content.push({
+        type: "image",
+        data: shot.stdout.toString("base64"),
+        mimeType: "image/png",
+      });
+    }
+
+    const nodes = tree.stdout.includes("<hierarchy") ? parseUiTreeXml(tree.stdout) : [];
+    content.push({
+      type: "text",
+      text: JSON.stringify(
+        {
+          backend: "privilege_fallback",
+          nodeCount: nodes.length,
+          nodes,
+        },
+        null,
+        2
+      ),
+    });
+    return { content };
+  }
+);
+
+server.tool(
+  "android_tap_element",
+  "Semantically tap a UI element by its index from the latest android_observe / android_ui_tree snapshot (tries ACTION_CLICK, falls back to gesture tap).",
+  {
+    index: z.number().int().nonnegative(),
+    waitSettleMs: z.number().int().min(0).max(5000).default(600),
+  },
+  async ({ index, waitSettleMs }) => {
+    const res = await artemis.action({ action: "tap_element", index, waitSettleMs });
+    if (res) {
+      return {
+        content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+        isError: !res.ok,
+      };
+    }
     return {
       content: [
         {
           type: "text",
-          text: JSON.stringify(
-            {
-              privilegeLevel,
-              battery: batteryFallback?.stdout.trim() || "unavailable without su/shizuku/termux-api",
-            },
-            null,
-            2
-          ),
+          text: "android_tap_element requires Antigravity ARTEMIS Control Accessibility Service to be enabled.",
         },
       ],
+      isError: true,
+    };
+  }
+);
+
+server.tool(
+  "android_tap_text",
+  "Semantically find and tap a visible element by its text or contentDescription.",
+  {
+    text: z.string().min(1),
+    exact: z.boolean().default(false),
+    waitSettleMs: z.number().int().min(0).max(5000).default(600),
+  },
+  async ({ text, exact, waitSettleMs }) => {
+    const res = await artemis.action({ action: "tap_text", text, exact, waitSettleMs });
+    if (res) {
+      return {
+        content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+        isError: !res.ok,
+      };
+    }
+    return {
+      content: [
+        {
+          type: "text",
+          text: "android_tap_text requires Antigravity ARTEMIS Control Accessibility Service to be enabled.",
+        },
+      ],
+      isError: true,
+    };
+  }
+);
+
+server.tool(
+  "android_tap_id",
+  "Semantically find and tap a visible element by its Android view resource-id (full or short suffix).",
+  {
+    resourceId: z.string().min(1),
+    waitSettleMs: z.number().int().min(0).max(5000).default(600),
+  },
+  async ({ resourceId, waitSettleMs }) => {
+    const res = await artemis.action({ action: "tap_id", resourceId, waitSettleMs });
+    if (res) {
+      return {
+        content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+        isError: !res.ok,
+      };
+    }
+    return {
+      content: [
+        {
+          type: "text",
+          text: "android_tap_id requires Antigravity ARTEMIS Control Accessibility Service to be enabled.",
+        },
+      ],
+      isError: true,
+    };
+  }
+);
+
+server.tool(
+  "android_scroll",
+  "Scroll the screen in a direction (up, down, left, right) using native accessibility scroll or smooth gesture.",
+  {
+    direction: z.enum(["up", "down", "left", "right"]),
+    waitSettleMs: z.number().int().min(0).max(5000).default(600),
+  },
+  async ({ direction, waitSettleMs }) => {
+    const res = await artemis.action({ action: "scroll", direction, waitSettleMs });
+    if (res) {
+      return {
+        content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+        isError: !res.ok,
+      };
+    }
+    return {
+      content: [
+        {
+          type: "text",
+          text: "android_scroll requires Antigravity ARTEMIS Control Accessibility Service to be enabled.",
+        },
+      ],
+      isError: true,
+    };
+  }
+);
+
+server.tool(
+  "android_annotate",
+  "Draw non-blocking visual overlays on the Android screen (highlight boxes, curved arrows, concentric pulse rings, and callout tooltips) to guide the user or explain UI elements. Automatically hidden during screenshots.",
+  {
+    annotations: z
+      .array(
+        z.object({
+          type: z.enum(["box", "arrow", "callout", "pulse"]),
+          elementIndex: z.number().int().nonnegative().optional(),
+          bounds: z
+            .object({
+              left: z.number().int(),
+              top: z.number().int(),
+              right: z.number().int(),
+              bottom: z.number().int(),
+            })
+            .optional(),
+          x: z.number().optional(),
+          y: z.number().optional(),
+          fromX: z.number().optional(),
+          fromY: z.number().optional(),
+          label: z.string().optional(),
+          color: z.string().optional(),
+          durationMs: z.number().int().min(0).max(60_000).default(6000),
+        })
+      )
+      .min(1)
+      .max(24),
+    clearPrevious: z.boolean().default(true),
+  },
+  async ({ annotations, clearPrevious }) => {
+    const res = await artemis.annotate(annotations, clearPrevious);
+    if (res) {
+      return {
+        content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+        isError: !res.ok,
+      };
+    }
+    return {
+      content: [
+        {
+          type: "text",
+          text: "android_annotate requires Antigravity ARTEMIS Control Accessibility Service to be enabled.",
+        },
+      ],
+      isError: true,
+    };
+  }
+);
+
+server.tool(
+  "android_clear_annotations",
+  "Clear all active on-screen visual annotations (boxes, arrows, callouts, pulses).",
+  {},
+  async () => {
+    const res = await artemis.clearAnnotations();
+    if (res) {
+      return {
+        content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+        isError: !res.ok,
+      };
+    }
+    return {
+      content: [
+        {
+          type: "text",
+          text: "android_clear_annotations requires Antigravity ARTEMIS Control Accessibility Service to be enabled.",
+        },
+      ],
+      isError: true,
+    };
+  }
+);
+
+server.tool(
+  "android_hud_status",
+  "Show/hide the Floating Control HUD, update its live step caption, or check whether the user tapped Pause / Take Over.",
+  {
+    visible: z.boolean().optional(),
+    caption: z.string().optional(),
+    phase: z.enum(["IDLE", "OBSERVING", "ACTING", "LISTENING", "SPEAKING", "PAUSED", "ERROR"]).optional(),
+  },
+  async ({ visible, caption, phase }) => {
+    const res = await artemis.updateHud({ visible, caption, phase });
+    if (res) {
+      return {
+        content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+        isError: !res.ok,
+      };
+    }
+    return {
+      content: [
+        {
+          type: "text",
+          text: "android_hud_status requires Antigravity ARTEMIS Control Accessibility Service to be enabled.",
+        },
+      ],
+      isError: true,
     };
   }
 );
 
 server.tool(
   "android_screenshot",
-  "Capture the current Android screen as a PNG image (requires su or Shizuku).",
+  "Capture the current Android screen image (uses ARTEMIS Accessibility on Android 11+, falls back to su/Shizuku screencap).",
   {},
   async () => {
+    const obs = await artemis.observe({ annotateSom: false, includeScreenshot: true, maxWidth: 1080 });
+    if (obs?.ok && obs.screenshotBase64 && obs.mimeType) {
+      return {
+        content: [
+          {
+            type: "image",
+            data: obs.screenshotBase64,
+            mimeType: obs.mimeType,
+          },
+        ],
+      };
+    }
+
     const blocked = await requireElevatedOrExplain("android_screenshot");
     if (blocked) {
       return { content: [{ type: "text", text: blocked }], isError: true };
@@ -132,6 +449,27 @@ server.tool(
   "Dump and parse the current Android UI hierarchy into compact clickable/text nodes with center coordinates.",
   {},
   async () => {
+    const obs = await artemis.observe({ includeScreenshot: false });
+    if (obs?.ok) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                backend: "artemis_accessibility",
+                foregroundPackage: obs.foregroundPackage,
+                nodeCount: obs.nodeCount,
+                nodes: obs.nodes,
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    }
+
     const blocked = await requireElevatedOrExplain("android_ui_tree");
     if (blocked) {
       return { content: [{ type: "text", text: blocked }], isError: true };
@@ -158,7 +496,7 @@ server.tool(
       content: [
         {
           type: "text",
-          text: JSON.stringify({ nodeCount: nodes.length, nodes }, null, 2),
+          text: JSON.stringify({ backend: "uiautomator", nodeCount: nodes.length, nodes }, null, 2),
         },
       ],
     };
@@ -173,6 +511,14 @@ server.tool(
     y: z.number().int().nonnegative(),
   },
   async ({ x, y }) => {
+    const artRes = await artemis.action({ action: "tap", x, y });
+    if (artRes) {
+      return {
+        content: [{ type: "text", text: JSON.stringify(artRes, null, 2) }],
+        isError: !artRes.ok,
+      };
+    }
+
     const blocked = await requireElevatedOrExplain("android_tap");
     if (blocked) return { content: [{ type: "text", text: blocked }], isError: true };
 
@@ -195,6 +541,14 @@ server.tool(
     durationMs: z.number().int().min(50).max(5000).default(300),
   },
   async ({ x1, y1, x2, y2, durationMs }) => {
+    const artRes = await artemis.action({ action: "swipe", x1, y1, x2, y2, durationMs });
+    if (artRes) {
+      return {
+        content: [{ type: "text", text: JSON.stringify(artRes, null, 2) }],
+        isError: !artRes.ok,
+      };
+    }
+
     const blocked = await requireElevatedOrExplain("android_swipe");
     if (blocked) return { content: [{ type: "text", text: blocked }], isError: true };
 
@@ -208,11 +562,26 @@ server.tool(
 
 server.tool(
   "android_type",
-  "Type text into the currently focused Android input field.",
+  "Type text into an input field (supports full Unicode/emoji/multiline via ARTEMIS ACTION_SET_TEXT when enabled; falls back to input text).",
   {
     text: z.string().min(1),
+    index: z.number().int().nonnegative().optional(),
+    clearFirst: z.boolean().default(true),
   },
-  async ({ text }) => {
+  async ({ text, index, clearFirst }) => {
+    const artRes = await artemis.action({
+      action: "type",
+      text,
+      ...(index !== undefined ? { index } : {}),
+      clearFirst,
+    });
+    if (artRes) {
+      return {
+        content: [{ type: "text", text: JSON.stringify(artRes, null, 2) }],
+        isError: !artRes.ok,
+      };
+    }
+
     const blocked = await requireElevatedOrExplain("android_type");
     if (blocked) return { content: [{ type: "text", text: blocked }], isError: true };
 
@@ -233,6 +602,17 @@ server.tool(
     keycode: z.string().regex(/^[A-Z0-9_]+$/),
   },
   async ({ keycode }) => {
+    const globalName = KEYEVENT_TO_GLOBAL[keycode];
+    if (globalName) {
+      const artRes = await artemis.action({ action: "global", name: globalName });
+      if (artRes) {
+        return {
+          content: [{ type: "text", text: JSON.stringify(artRes, null, 2) }],
+          isError: !artRes.ok,
+        };
+      }
+    }
+
     const blocked = await requireElevatedOrExplain("android_keyevent");
     if (blocked) return { content: [{ type: "text", text: blocked }], isError: true };
 
@@ -252,6 +632,16 @@ server.tool(
     activity: z.string().regex(/^[a-zA-Z0-9_.$]+$/).optional(),
   },
   async ({ packageName, activity }) => {
+    if (!activity) {
+      const artRes = await artemis.action({ action: "launch_app", packageName });
+      if (artRes) {
+        return {
+          content: [{ type: "text", text: JSON.stringify(artRes, null, 2) }],
+          isError: !artRes.ok,
+        };
+      }
+    }
+
     const blocked = await requireElevatedOrExplain("android_launch_app");
     if (blocked) return { content: [{ type: "text", text: blocked }], isError: true };
 

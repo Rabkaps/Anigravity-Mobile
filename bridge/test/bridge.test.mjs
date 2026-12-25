@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import { PrivilegeBackend } from "../dist/mcp/privilege-backend.js";
 import { parseUiTreeXml } from "../dist/mcp/ui-tree-parser.js";
+import { ArtemisClient } from "../dist/mcp/artemis-client.js";
 import { parseQuotaPayloads, parseCliQuotaJson } from "../dist/acp-manager.js";
 
 function makeMockRunner(responses) {
@@ -268,4 +270,154 @@ test("parseQuotaPayloads enriches weekly limits from summary groups onto models"
   assert.equal(parsed.models["claude-opus-5-5"].weeklyRemainingFraction, 0.65);
   assert.equal(parsed.models["claude-opus-5-5"].weeklyResetTime, "2026-12-08T10:00:00Z");
   assert.equal(parsed.models["__3p_pool__"].weeklyRemainingFraction, 0.65);
+});
+
+test("ArtemisClient sends X-Agy-Token and parses /status, /observe, and /action", async () => {
+  const EXPECTED_TOKEN = "test-artemis-token-123";
+  const seenHeaders = [];
+
+  const server = http.createServer(async (req, res) => {
+    seenHeaders.push({ method: req.method, url: req.url, token: req.headers["x-agy-token"] });
+    if (req.headers["x-agy-token"] !== EXPECTED_TOKEN) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "Forbidden" }));
+      return;
+    }
+    if (req.method === "GET" && req.url === "/status") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        connected: true,
+        apiLevel: 34,
+        canTakeScreenshot: true,
+        foregroundPackage: "com.android.settings",
+        lastUiChangeMs: 12345,
+      }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/observe") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        ok: true,
+        foregroundPackage: "com.android.settings",
+        screenWidth: 1080,
+        screenHeight: 2400,
+        nodeCount: 1,
+        nodes: [{
+          index: 0,
+          text: "About phone",
+          className: "TextView",
+          clickable: true,
+          scrollable: false,
+          editable: false,
+          enabled: true,
+          bounds: { left: 40, top: 200, right: 600, bottom: 300 },
+          center: { x: 320, y: 250 },
+        }],
+        screenshotBase64: "ZmFrZV9qcGVn",
+        mimeType: "image/jpeg",
+      }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/action") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, message: "Tapped element #0", method: "ACTION_CLICK" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+
+  try {
+    const client = new ArtemisClient(port, EXPECTED_TOKEN);
+    const status = await client.getStatus();
+    assert.equal(status?.connected, true);
+    assert.equal(status?.foregroundPackage, "com.android.settings");
+
+    const obs = await client.observe({ annotateSom: true, includeScreenshot: true });
+    assert.equal(obs?.ok, true);
+    assert.equal(obs?.nodeCount, 1);
+    assert.equal(obs?.screenshotBase64, "ZmFrZV9qcGVn");
+
+    const act = await client.action({ action: "tap_element", index: 0 });
+    assert.equal(act?.ok, true);
+    assert.equal(act?.method, "ACTION_CLICK");
+
+    assert.equal(seenHeaders.every((h) => h.token === EXPECTED_TOKEN), true);
+
+    const badClient = new ArtemisClient(port, "wrong-token");
+    assert.equal(await badClient.getStatus(), null);
+    assert.equal(await badClient.observe(), null);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("ArtemisClient returns null cleanly when unconfigured or unreachable", async () => {
+  const emptyClient = new ArtemisClient(undefined, undefined);
+  assert.equal(emptyClient.isConfigured(), false);
+  assert.equal(await emptyClient.getStatus(), null);
+  assert.equal(await emptyClient.observe(), null);
+  assert.equal(await emptyClient.action({ action: "tap", x: 1, y: 1 }), null);
+  assert.equal(await emptyClient.annotate([{ type: "callout", x: 100, y: 200, label: "Hi" }]), null);
+  assert.equal(await emptyClient.clearAnnotations(), null);
+  assert.equal(await emptyClient.updateHud({ visible: true }), null);
+});
+
+test("ArtemisClient supports annotate, clearAnnotations, updateHud, and paused gate", async () => {
+  const TOKEN = "hud-test-token";
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    calls.push({ method: req.method, url: req.url, token: req.headers["x-agy-token"] });
+    if (req.url === "/annotate") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, count: 2 }));
+      return;
+    }
+    if (req.url === "/annotate/clear") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.url === "/hud") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, visible: true, pausedByUser: true, caption: "You're in control" }));
+      return;
+    }
+    if (req.url === "/action") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, paused: true, message: "Paused — user took over control." }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  try {
+    const client = new ArtemisClient(port, TOKEN);
+    const annRes = await client.annotate([
+      { type: "box", elementIndex: 3, label: "Wi-Fi" },
+      { type: "pulse", x: 540, y: 900 },
+    ]);
+    assert.equal(annRes?.ok, true);
+    assert.equal(annRes?.count, 2);
+
+    const clrRes = await client.clearAnnotations();
+    assert.equal(clrRes?.ok, true);
+
+    const hudRes = await client.updateHud({ visible: true, caption: "Reviewing" });
+    assert.equal(hudRes?.visible, true);
+    assert.equal(hudRes?.pausedByUser, true);
+
+    const actRes = await client.action({ action: "tap_text", text: "Send" });
+    assert.equal(actRes?.ok, false);
+    assert.equal(actRes?.paused, true);
+    assert.equal(calls.every((c) => c.token === TOKEN), true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

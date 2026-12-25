@@ -1,0 +1,93 @@
+package com.hambalapps.agymobile
+
+import com.hambalapps.agymobile.data.engine.clampCalloutPosition
+import com.hambalapps.agymobile.data.engine.computeArrowStart
+import com.hambalapps.agymobile.data.engine.isAnnotationExpired
+import com.hambalapps.agymobile.data.engine.parseHexColorArgb
+import com.hambalapps.agymobile.data.engine.snapOrbToHorizontalEdge
+import com.hambalapps.agymobile.data.engine.stripMarkdownForSpeech
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OverlayLayoutUtilsTest {
+
+    @Test
+    fun clampCalloutPosition_placesAboveWhenRoomAndFlipsBelowNearTop() {
+        val above = clampCalloutPosition(
+            anchorX = 540f,
+            anchorY = 600f,
+            boxW = 300f,
+            boxH = 80f,
+            screenW = 1080,
+            screenH = 2400
+        )
+        assertTrue(above.bottom < 600f)
+        assertEquals(390f, above.left, 0.5f)
+
+        val flipped = clampCalloutPosition(
+            anchorX = 10f,
+            anchorY = 30f,
+            boxW = 300f,
+            boxH = 80f,
+            screenW = 1080,
+            screenH = 2400,
+            marginPx = 16f
+        )
+        assertTrue(flipped.top >= 30f)
+        assertEquals(16f, flipped.left, 0.5f)
+    }
+
+    @Test
+    fun computeArrowStart_usesExplicitOrInwardOffset() {
+        val explicit = computeArrowStart(
+            targetX = 200f,
+            targetY = 300f,
+            explicitFromX = 50f,
+            explicitFromY = 60f,
+            screenW = 1080,
+            screenH = 2400
+        )
+        assertEquals(50f to 60f, explicit)
+
+        val (sx, sy) = computeArrowStart(
+            targetX = 950f,
+            targetY = 2100f,
+            explicitFromX = null,
+            explicitFromY = null,
+            screenW = 1080,
+            screenH = 2400,
+            offsetPx = 140f
+        )
+        assertTrue(sx < 950f)
+        assertTrue(sy < 2100f)
+    }
+
+    @Test
+    fun isAnnotationExpired_respectsPersistentAndTimedDurations() {
+        assertFalse(isAnnotationExpired(createdAtMs = 1000L, durationMs = 0L, nowMs = 999_999L))
+        assertFalse(isAnnotationExpired(createdAtMs = 1000L, durationMs = 5000L, nowMs = 5999L))
+        assertTrue(isAnnotationExpired(createdAtMs = 1000L, durationMs = 5000L, nowMs = 6000L))
+    }
+
+    @Test
+    fun snapOrbToHorizontalEdge_snapsToNearestSide() {
+        assertEquals(12, snapOrbToHorizontalEdge(currentX = 100f, orbWidth = 100, screenW = 1080, edgeMarginPx = 12))
+        assertEquals(968, snapOrbToHorizontalEdge(currentX = 800f, orbWidth = 100, screenW = 1080, edgeMarginPx = 12))
+    }
+
+    @Test
+    fun parseHexColorArgb_andStripMarkdownForSpeech() {
+        assertEquals(0xFF4285F4.toInt(), parseHexColorArgb("#4285F4"))
+        assertEquals(0x80FF0000.toInt(), parseHexColorArgb("80FF0000"))
+        assertNull(parseHexColorArgb("invalid"))
+
+        val spoken = stripMarkdownForSpeech("Tap **Wi-Fi** or check `Settings` ```code``` [docs](https://example.com)")
+        assertFalse(spoken.contains("**"))
+        assertFalse(spoken.contains("`"))
+        assertTrue(spoken.contains("Wi-Fi"))
+        assertTrue(spoken.contains("code block omitted"))
+    }
+}

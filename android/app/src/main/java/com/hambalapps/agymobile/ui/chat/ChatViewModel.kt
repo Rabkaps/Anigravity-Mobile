@@ -1,7 +1,10 @@
 package com.hambalapps.agymobile.ui.chat
 
 import android.app.Application
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.hambalapps.agymobile.data.acp.AcpAuthMethod
@@ -18,7 +21,12 @@ import com.hambalapps.agymobile.data.acp.BridgeApiClient
 import com.hambalapps.agymobile.data.acp.HealthResponse
 import com.hambalapps.agymobile.data.acp.PtyWebSocketClient
 import com.hambalapps.agymobile.data.engine.AgentForegroundService
+import com.hambalapps.agymobile.data.engine.ArtemisAccessibilityService
 import com.hambalapps.agymobile.data.engine.LocalAcpClient
+import com.hambalapps.agymobile.data.engine.OverlayControlBus
+import com.hambalapps.agymobile.data.engine.OverlayHudPhase
+import com.hambalapps.agymobile.data.engine.OverlayUserCommand
+import com.hambalapps.agymobile.data.engine.PluginHooksReviewRequiredException
 import com.hambalapps.agymobile.data.engine.PluginMarketplaceManager
 import com.hambalapps.agymobile.data.engine.QuotaClient
 import com.hambalapps.agymobile.data.engine.ShizukuBridge
@@ -70,6 +78,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     sealed interface UiEffect {
         data object LaunchVoiceInput : UiEffect
+        data object RequestMicPermission : UiEffect
         data object OpenSessionsDrawer : UiEffect
         data class OpenRightDrawer(val tab: RightDrawerTab) : UiEffect
     }
@@ -168,6 +177,64 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            ArtemisAccessibilityService.isConnected.collect { enabled ->
+                _uiState.update { it.copy(artemisAccessibilityEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            OverlayControlBus.state.collect { hud ->
+                _uiState.update {
+                    it.copy(
+                        overlayHudVisible = hud.visible,
+                        overlayPausedByUser = hud.isPausedByUser,
+                        overlayHudCaption = hud.caption,
+                        overlayAnnotationCount = hud.annotations.size
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            OverlayControlBus.commands.collect { cmd ->
+                when (cmd) {
+                    OverlayUserCommand.StopAgent -> {
+                        cancelTurn()
+                        OverlayControlBus.clearAnnotations()
+                        OverlayControlBus.updateStep(OverlayHudPhase.IDLE, "Stopped", recordHistory = true)
+                    }
+                    is OverlayUserCommand.SubmitPrompt -> {
+                        val fgApp = OverlayControlBus.state.value.foregroundApp
+                            .substringAfterLast('.')
+                            .ifBlank { "current app" }
+                        val prompt = if (cmd.includeScreenHint && !isAppInForeground) {
+                            "[Sent from Floating HUD over $fgApp. Use android_observe to inspect the current screen and android_annotate or actions as needed.]\n${cmd.text}"
+                        } else {
+                            cmd.text
+                        }
+                        sendPrompt(overridePrompt = prompt)
+                    }
+                    OverlayUserCommand.OpenMainApp -> {
+                        runCatching {
+                            val app = getApplication<Application>()
+                            val intent = Intent(app, com.hambalapps.agymobile.MainActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                            }
+                            app.startActivity(intent)
+                        }
+                    }
+                    OverlayUserCommand.RequestMicPermission -> {
+                        _uiEffects.tryEmit(UiEffect.RequestMicPermission)
+                        runCatching {
+                            val app = getApplication<Application>()
+                            val intent = Intent(app, com.hambalapps.agymobile.MainActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            }
+                            app.startActivity(intent)
+                        }
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
             engineManager.lastBrowserUrl.collect { url ->
                 if (!url.isNullOrBlank()) {
                     _uiState.update { it.copy(pendingBrowserUrl = url) }
@@ -244,6 +311,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (prefs.geminiApiKey.isNotBlank()) {
                     localAcpClient.setEnvOverrides(mapOf("GEMINI_API_KEY" to prefs.geminiApiKey))
                 }
+                OverlayControlBus.updatePreferences(
+                    autoShowHud = prefs.overlayAutoShowHud,
+                    edgeAura = prefs.overlayEdgeAura,
+                    tapRipple = prefs.overlayTapRipple,
+                    voiceReplies = prefs.overlayVoiceReplies
+                )
                 _uiState.update { state ->
                     state.copy(
                         preferences = prefs,
@@ -349,9 +422,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (reqSid.isNotEmpty() && curSid != null && reqSid != curSid && !liveSessions.containsKey(reqSid)) return
                 val policy = _uiState.value.preferences?.permissionPolicy ?: "request_review"
                 val kindLower = event.request.kind.lowercase()
-                val autoOptionId = event.request.options.firstOrNull {
-                    it.kind == "allow_always" || it.kind == "allow_once" || !it.kind.startsWith("reject")
-                }?.optionId
+                val autoOptionId = event.request.options.firstOrNull { it.kind == "allow_once" }?.optionId
+                    ?: event.request.options.firstOrNull { !it.kind.startsWith("reject") }?.optionId
                 val shouldAutoApprove = when (policy) {
                     "turbo" -> autoOptionId != null
                     "auto" -> autoOptionId != null && kindLower in setOf("read", "search", "list", "view", "fetch")
@@ -849,6 +921,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             LocalSheetTrigger.TERMINAL -> openTerminalSheet()
             LocalSheetTrigger.SETTINGS -> openSheet(ActiveSheet.SETTINGS)
+            LocalSheetTrigger.OVERLAY_HUD -> openSheet(ActiveSheet.OVERLAY_HUD)
             LocalSheetTrigger.ABOUT -> openSheet(ActiveSheet.ABOUT)
         }
     }
@@ -1447,6 +1520,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         settleTurnState(finalTaskStatus = "cancelled")
         snapshotCurrentForegroundSession()
         publishActiveChatTabs()
+        if (OverlayControlBus.state.value.visible) {
+            OverlayControlBus.updateStep(
+                phase = OverlayHudPhase.IDLE,
+                caption = "Cancelled",
+                recordHistory = true
+            )
+        }
         syncLiveNotification(force = true)
     }
 
@@ -2295,9 +2375,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     if (queued.isEmpty()) state else state.copy(permissionQueue = emptyList())
                 }
                 queued.forEach { req ->
-                    val optId = req.options.firstOrNull {
-                        it.kind == "allow_always" || it.kind == "allow_once" || !it.kind.startsWith("reject")
-                    }?.optionId
+                    val optId = req.options.firstOrNull { it.kind == "allow_once" }?.optionId
+                        ?: req.options.firstOrNull { !it.kind.startsWith("reject") }?.optionId
                     acpPermissionReply(req.rpcId, optId)
                 }
                 if (queued.isNotEmpty()) {
@@ -2852,6 +2931,78 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openAccessibilitySettings() {
+        runCatching {
+            val app = getApplication<Application>()
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            app.startActivity(intent)
+        }
+    }
+
+    fun openAppInfoSettings() {
+        runCatching {
+            val app = getApplication<Application>()
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", app.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            app.startActivity(intent)
+        }
+    }
+
+    fun launchFloatingHud(goHome: Boolean) {
+        if (!ArtemisAccessibilityService.isConnected.value) {
+            openAccessibilitySettings()
+            return
+        }
+        OverlayControlBus.showHud(caption = "Ready", expanded = false)
+        if (goHome) {
+            runCatching {
+                val app = getApplication<Application>()
+                val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_HOME)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                app.startActivity(homeIntent)
+            }
+        }
+    }
+
+    fun hideFloatingHud() {
+        OverlayControlBus.hideHud()
+    }
+
+    fun previewFloatingOverlay() {
+        ArtemisAccessibilityService.instance?.showDemoPreview()
+            ?: openAccessibilitySettings()
+    }
+
+    fun clearScreenAnnotations() {
+        OverlayControlBus.clearAnnotations()
+    }
+
+    fun toggleOverlayPause() {
+        OverlayControlBus.togglePause()
+    }
+
+    fun setOverlayAutoShowHud(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setOverlayAutoShowHud(enabled) }
+    }
+
+    fun setOverlayEdgeAura(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setOverlayEdgeAura(enabled) }
+    }
+
+    fun setOverlayTapRipple(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setOverlayTapRipple(enabled) }
+    }
+
+    fun setOverlayVoiceReplies(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setOverlayVoiceReplies(enabled) }
+    }
+
     fun installPlugin(specOrUrl: String) {
         val trimmed = specOrUrl.trim()
         if (trimmed.isEmpty()) return
@@ -2864,6 +3015,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(pluginActionTarget = trimmed, pluginStatusMessage = "Installing $trimmed…")
             }
             val res = pluginManager.installPlugin(trimmed)
+            val hooksReviewEx = res.exceptionOrNull() as? PluginHooksReviewRequiredException
             val installed = pluginManager.listInstalledPlugins(_uiState.value.workspaceCwd)
             _uiState.update {
                 it.copy(
@@ -2875,6 +3027,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
+            if (hooksReviewEx != null) {
+                openTerminalWithCommand(hooksReviewEx.command)
+                return@launch
+            }
             if (res.isSuccess && !_uiState.value.isStreaming && _uiState.value.sessionId != null) {
                 runCatching { createNewSession() }
             }
@@ -2883,9 +3039,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPluginEnabled(name: String, enabled: Boolean) {
         if (!isStandaloneActive()) return
+        val hasHooks = _uiState.value.installedPlugins.firstOrNull { it.name == name }?.hasHooks == true
         viewModelScope.launch {
             _uiState.update { it.copy(pluginActionTarget = name) }
-            val res = pluginManager.setPluginEnabled(name, enabled)
+            val res = pluginManager.setPluginEnabled(name, enabled, hasHooks = hasHooks)
+            val hooksReviewEx = res.exceptionOrNull() as? PluginHooksReviewRequiredException
             val installed = pluginManager.listInstalledPlugins(_uiState.value.workspaceCwd)
             _uiState.update {
                 it.copy(
@@ -2896,6 +3054,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         onFailure = { err -> err.message ?: "Toggle failed" }
                     )
                 )
+            }
+            if (hooksReviewEx != null) {
+                openTerminalWithCommand(hooksReviewEx.command)
             }
         }
     }
@@ -3720,6 +3881,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (nextQueued != null) {
             sendPrompt(overridePrompt = nextQueued.text, overrideAttachments = nextQueued.attachments)
         } else {
+            val replySnippet = extractReplySnippet(_uiState.value.messages)
+            if (OverlayControlBus.state.value.visible) {
+                OverlayControlBus.updateStep(
+                    phase = OverlayHudPhase.IDLE,
+                    caption = replySnippet.take(40).ifBlank { "Done" },
+                    recordHistory = true
+                )
+                if (OverlayControlBus.state.value.voiceRepliesEnabled && !isAppInForeground) {
+                    OverlayControlBus.emitSpeak(replySnippet)
+                }
+            }
             syncLiveNotification(force = true)
             if (shouldNotifyDone()) {
                 val state = _uiState.value
@@ -3747,6 +3919,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         settleTurnState(finalTaskStatus = "failed", errorText = errorText)
         snapshotCurrentForegroundSession()
         publishActiveChatTabs()
+        if (OverlayControlBus.state.value.visible) {
+            OverlayControlBus.updateStep(
+                phase = OverlayHudPhase.ERROR,
+                caption = errorText.take(40).ifBlank { "Error" },
+                recordHistory = true
+            )
+        }
         syncLiveNotification(force = true)
         if (shouldNotifyDone()) {
             val state = _uiState.value

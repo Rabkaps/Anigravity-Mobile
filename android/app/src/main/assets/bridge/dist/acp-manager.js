@@ -326,15 +326,14 @@ export function parseQuotaPayloads(fetchModelsJson, quotaSummaryJson, meta) {
         }
     }
     if (threeP5h || threePWeekly) {
-        const refBucket = threeP5h ?? threePWeekly;
         models["__3p_pool__"] = {
-            modelId: refBucket.bucketId,
-            displayName: refBucket.groupName ?? "Claude and GPT models",
+            modelId: (threeP5h ?? threePWeekly).bucketId,
+            displayName: (threeP5h ?? threePWeekly)?.groupName ?? "Claude and GPT models",
             remainingFraction: threeP5h?.remainingFraction,
             resetTime: threeP5h?.resetTime,
             weeklyRemainingFraction: threePWeekly?.remainingFraction,
             weeklyResetTime: threePWeekly?.resetTime,
-            quotaBucketName: refBucket.groupName,
+            quotaBucketName: (threeP5h ?? threePWeekly)?.groupName,
             disabled: Boolean(threeP5h?.disabled && threePWeekly?.disabled),
         };
     }

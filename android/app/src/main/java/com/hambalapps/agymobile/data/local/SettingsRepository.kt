@@ -72,7 +72,11 @@ data class AppPreferences(
     val notifyOnDone: Boolean = true,
     val notifyOnlyInBackground: Boolean = false,
     val lastSessionId: String = "",
-    val desktopLayoutMode: String = "auto"
+    val desktopLayoutMode: String = "auto",
+    val overlayAutoShowHud: Boolean = true,
+    val overlayEdgeAura: Boolean = true,
+    val overlayTapRipple: Boolean = true,
+    val overlayVoiceReplies: Boolean = false
 ) {
     val activeProfile: ConnectionProfile
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
@@ -104,6 +108,10 @@ class SettingsRepository(private val context: Context) {
         val NOTIFY_ONLY_BACKGROUND = booleanPreferencesKey("notify_only_background")
         val LAST_SESSION_ID = stringPreferencesKey("last_session_id")
         val DESKTOP_LAYOUT_MODE = stringPreferencesKey("desktop_layout_mode")
+        val OVERLAY_AUTO_SHOW_HUD = booleanPreferencesKey("overlay_auto_show_hud")
+        val OVERLAY_EDGE_AURA = booleanPreferencesKey("overlay_edge_aura")
+        val OVERLAY_TAP_RIPPLE = booleanPreferencesKey("overlay_tap_ripple")
+        val OVERLAY_VOICE_REPLIES = booleanPreferencesKey("overlay_voice_replies")
     }
 
     private val standaloneDefaultCwd = "${context.filesDir.absolutePath}/engine/home"
@@ -170,7 +178,11 @@ class SettingsRepository(private val context: Context) {
             notifyOnDone = prefs[Keys.NOTIFY_ON_DONE] ?: true,
             notifyOnlyInBackground = prefs[Keys.NOTIFY_ONLY_BACKGROUND] ?: false,
             lastSessionId = prefs[Keys.LAST_SESSION_ID] ?: "",
-            desktopLayoutMode = prefs[Keys.DESKTOP_LAYOUT_MODE] ?: "auto"
+            desktopLayoutMode = prefs[Keys.DESKTOP_LAYOUT_MODE] ?: "auto",
+            overlayAutoShowHud = prefs[Keys.OVERLAY_AUTO_SHOW_HUD] ?: true,
+            overlayEdgeAura = prefs[Keys.OVERLAY_EDGE_AURA] ?: true,
+            overlayTapRipple = prefs[Keys.OVERLAY_TAP_RIPPLE] ?: true,
+            overlayVoiceReplies = prefs[Keys.OVERLAY_VOICE_REPLIES] ?: false
         )
     }
 
@@ -317,5 +329,21 @@ class SettingsRepository(private val context: Context) {
             if (clean.isEmpty()) prefs.remove(Keys.LAST_SESSION_ID)
             else prefs[Keys.LAST_SESSION_ID] = clean
         }
+    }
+
+    suspend fun setOverlayAutoShowHud(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.OVERLAY_AUTO_SHOW_HUD] = enabled }
+    }
+
+    suspend fun setOverlayEdgeAura(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.OVERLAY_EDGE_AURA] = enabled }
+    }
+
+    suspend fun setOverlayTapRipple(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.OVERLAY_TAP_RIPPLE] = enabled }
+    }
+
+    suspend fun setOverlayVoiceReplies(enabled: Boolean) {
+        context.dataStore.edit { prefs -> prefs[Keys.OVERLAY_VOICE_REPLIES] = enabled }
     }
 }

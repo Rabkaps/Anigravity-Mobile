@@ -730,6 +730,11 @@ class StandaloneEngineManager(
             env["AGY_SHIZUKU_PORT"] = shizukuPort.toString()
             env["AGY_SHIZUKU_TOKEN"] = ShizukuBridge.localToken
         }
+        val artemisPort = ArtemisBridgeServer.start()
+        if (artemisPort > 0) {
+            env["AGY_ARTEMIS_PORT"] = artemisPort.toString()
+            env["AGY_ARTEMIS_TOKEN"] = ArtemisBridgeServer.localToken
+        }
         val browserPort = startLocalBrowserServer()
         startBrowserSpoolWatcher()
         if (browserPort > 0) {
@@ -1588,6 +1593,13 @@ exit 127
                 appendLine("- **Android APK Build Toolchain:** Not installed yet. You can install JDK 17 + Android SDK + ARM64 `aapt2` anytime via `agy-pkg install-android-sdk` (or use `gh` / GitHub Actions if the user prefers CI).")
             }
             appendLine("- **Privilege backend:** $privDesc")
+            val artemisReady = ArtemisAccessibilityService.isConnected.value
+            if (artemisReady) {
+                appendLine("- **ARTEMIS Accessibility Engine (READY, Rootless):** `android-control-mcp` is connected to the native AccessibilityService. Prefer `android_observe` (Set-of-Mark screenshot + indexed UI nodes in one call) and semantic actions (`android_tap_element`, `android_tap_text`, `android_tap_id`, `android_type`, `android_scroll`) before falling back to raw coordinates or shell `uiautomator`.")
+                appendLine("- **Screen Annotations & Floating HUD:** Use `android_annotate` (`box`, `arrow`, `callout`, `pulse`) to highlight elements or guide the user visually on screen, and `android_clear_annotations` to remove drawings. If an action returns `{ paused: true }`, the user tapped **Pause / Take Over** on the Floating HUD — stop acting and wait for instructions.")
+            } else {
+                appendLine("- **ARTEMIS Accessibility Engine:** Not enabled yet. The user can enable **Antigravity ARTEMIS Control** in Android Accessibility Settings (Customizations → MCP & CLI) for rootless UI control and Set-of-Mark screenshots.")
+            }
             appendLine("- **Installed CLI tools in PATH:** ${if (tools.isEmpty()) "agy only" else tools.joinToString(", ")} (prefix: `${usrDir.absolutePath}`)")
             appendLine("- **Engine HOME:** `${homeDir.absolutePath}` (shared storage: `/storage/emulated/0`)")
             appendLine("- **Browser & Clipboard bridges:** `BROWSER`, `GH_BROWSER`, `xdg-open`, and `termux-open-url` are natively bridged to open URLs in the user's Android browser (**never** override `BROWSER=true` in interactive auth flows like `gh auth login --web`). `termux-clipboard-set`, `termux-clipboard-get`, `xclip`, `xsel`, and `wl-copy` are natively bridged to the Android clipboard.")

@@ -75,6 +75,7 @@ import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
@@ -154,6 +155,7 @@ import com.hambalapps.agymobile.ui.sheets.DiffViewerSheet
 import com.hambalapps.agymobile.ui.sheets.ElicitationSheet
 import com.hambalapps.agymobile.ui.sheets.FilePreviewSheet
 import com.hambalapps.agymobile.ui.sheets.ModeAndModelSheet
+import com.hambalapps.agymobile.ui.sheets.OverlayControlSheet
 import com.hambalapps.agymobile.ui.sheets.SessionsDrawerContent
 import com.hambalapps.agymobile.ui.sheets.TasksDrawerContent
 import com.hambalapps.agymobile.ui.sheets.TerminalSheet
@@ -232,7 +234,8 @@ fun ChatScreen(
                         tasksDrawerState.open()
                     }
                 }
-                ChatViewModel.UiEffect.LaunchVoiceInput -> Unit
+                ChatViewModel.UiEffect.LaunchVoiceInput,
+                ChatViewModel.UiEffect.RequestMicPermission -> Unit
             }
         }
     }
@@ -506,6 +509,9 @@ fun ChatScreen(
                                 viewModel.selectRightDrawerTab(RightDrawerTab.BTW)
                                 scope.launch { tasksDrawerState.open() }
                             },
+                            onOpenOverlayHud = {
+                                viewModel.openSheet(ActiveSheet.OVERLAY_HUD)
+                            },
                             onOpenModeSheet = { viewModel.openSheet(ActiveSheet.MODE_MODEL) },
                             onNewChat = viewModel::startFreshChat
                         )
@@ -769,6 +775,10 @@ fun ChatScreen(
             onSaveSkill = viewModel::createOrSaveSkill,
             onUpdateCliSettingBoolean = viewModel::updateCliSettingBoolean,
             onInstallToolchain = viewModel::installStandaloneToolchain,
+            artemisAccessibilityEnabled = state.artemisAccessibilityEnabled,
+            onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+            onOpenAppInfoSettings = viewModel::openAppInfoSettings,
+            onOpenFloatingHudSheet = { viewModel.openSheet(ActiveSheet.OVERLAY_HUD) },
             isDesktop = isDesktopDialogs
         )
         ActiveSheet.TERMINAL -> if (!isCurrentlyDesktop) {
@@ -818,6 +828,30 @@ fun ChatScreen(
             isDesktop = isDesktopDialogs,
             onDismiss = viewModel::closeSheet
         )
+        ActiveSheet.OVERLAY_HUD -> OverlayControlSheet(
+            accessibilityEnabled = state.artemisAccessibilityEnabled,
+            hudVisible = state.overlayHudVisible,
+            pausedByUser = state.overlayPausedByUser,
+            hudCaption = state.overlayHudCaption,
+            activeAnnotationCount = state.overlayAnnotationCount,
+            autoShowHud = state.preferences?.overlayAutoShowHud ?: true,
+            edgeAuraEnabled = state.preferences?.overlayEdgeAura ?: true,
+            tapRippleEnabled = state.preferences?.overlayTapRipple ?: true,
+            voiceRepliesEnabled = state.preferences?.overlayVoiceReplies ?: false,
+            onLaunchHud = viewModel::launchFloatingHud,
+            onHideHud = viewModel::hideFloatingHud,
+            onPreviewOverlay = viewModel::previewFloatingOverlay,
+            onTogglePause = viewModel::toggleOverlayPause,
+            onClearAnnotations = viewModel::clearScreenAnnotations,
+            onToggleAutoShowHud = viewModel::setOverlayAutoShowHud,
+            onToggleEdgeAura = viewModel::setOverlayEdgeAura,
+            onToggleTapRipple = viewModel::setOverlayTapRipple,
+            onToggleVoiceReplies = viewModel::setOverlayVoiceReplies,
+            onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+            onOpenAppInfoSettings = viewModel::openAppInfoSettings,
+            isDesktop = isDesktopDialogs,
+            onDismiss = viewModel::closeSheet
+        )
         ActiveSheet.ABOUT -> AboutSheet(
             state = state,
             onOpenUrl = { url -> viewModel.openUrlInBrowser(url, force = true) },
@@ -846,6 +880,7 @@ internal fun ExpressiveTopBar(
     onOpenDrawer: () -> Unit,
     onOpenTasksDrawer: () -> Unit = {},
     onOpenBtwDrawer: () -> Unit = {},
+    onOpenOverlayHud: () -> Unit = {},
     onOpenModeSheet: () -> Unit,
     onNewChat: () -> Unit = {}
 ) {
@@ -943,6 +978,36 @@ internal fun ExpressiveTopBar(
                 it.status.equals("running", ignoreCase = true) ||
                     it.status.equals("in_progress", ignoreCase = true)
             }
+            Box {
+                IconButton(onClick = onOpenOverlayHud, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Layers,
+                        contentDescription = "Floating HUD & screen annotations",
+                        tint = when {
+                            state.overlayHudVisible && state.overlayPausedByUser -> MaterialTheme.colorScheme.error
+                            state.overlayHudVisible -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                }
+                if (state.overlayHudVisible) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 8.dp, end = 8.dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (state.overlayPausedByUser) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.tertiary
+                                }
+                            )
+                    )
+                }
+            }
+
             Box {
                 IconButton(onClick = onOpenTasksDrawer, modifier = Modifier.size(48.dp)) {
                     Icon(

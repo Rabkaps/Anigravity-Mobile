@@ -85,6 +85,10 @@ fun AgentsAndMcpSheet(
     onSaveSkill: (name: String, content: String, isGlobal: Boolean) -> Unit = { _, _, _ -> },
     onUpdateCliSettingBoolean: (key: String, enabled: Boolean) -> Unit = { _, _ -> },
     onInstallToolchain: () -> Unit = {},
+    artemisAccessibilityEnabled: Boolean = false,
+    onOpenAccessibilitySettings: () -> Unit = {},
+    onOpenAppInfoSettings: () -> Unit = {},
+    onOpenFloatingHudSheet: () -> Unit = {},
     isDesktop: Boolean = false
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -584,6 +588,75 @@ fun AgentsAndMcpSheet(
 
                 else -> {
                     val priv = health?.privilegeLevel ?: "unknown"
+                    if (isStandalone) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = M3ExpressiveShape.Large,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "ARTEMIS Accessibility Engine (Rootless)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (artemisAccessibilityEnabled) {
+                                        MaterialTheme.colorScheme.tertiary
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                )
+                                Text(
+                                    text = if (artemisAccessibilityEnabled) {
+                                        "Connected · Rootless UI + Set-of-Mark Ready"
+                                    } else {
+                                        "Not Enabled"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (artemisAccessibilityEnabled) {
+                                        MaterialTheme.colorScheme.tertiary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                                Text(
+                                    text = if (artemisAccessibilityEnabled) {
+                                        "In-process UI tree traversal, Set-of-Mark screenshots (Android 11+), semantic tapping, Unicode typing, and subtle tap ripple feedback are active without root or Shizuku."
+                                    } else {
+                                        "Enable Antigravity ARTEMIS Control in Accessibility Settings for rootless UI control and Set-of-Mark screenshots. On Android 13+ sideloaded APKs, open App Info → ⋮ → Allow restricted settings once first."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (!artemisAccessibilityEnabled) {
+                                    FilledTonalButton(
+                                        onClick = onOpenAccessibilitySettings,
+                                        shape = M3ExpressiveShape.Full,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Enable in Accessibility Settings")
+                                    }
+                                    OutlinedButton(
+                                        onClick = onOpenAppInfoSettings,
+                                        shape = M3ExpressiveShape.Full,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("App Info (Android 13+ Restricted Settings)")
+                                    }
+                                } else {
+                                    FilledTonalButton(
+                                        onClick = onOpenFloatingHudSheet,
+                                        shape = M3ExpressiveShape.Full,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Open Floating HUD & Overlay Controls")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = M3ExpressiveShape.Large,

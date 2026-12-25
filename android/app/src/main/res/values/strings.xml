@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Antigravity</string>
+    <string name="artemis_accessibility_label">Antigravity ARTEMIS Control</string>
+    <string name="artemis_accessibility_description">Enables rootless on-device UI inspection, Set-of-Mark screenshots, semantic tapping, and Unicode text input for Antigravity.</string>
 </resources>

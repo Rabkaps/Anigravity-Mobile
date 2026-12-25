@@ -23,7 +23,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,6 +43,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hambalapps.agymobile.data.engine.AgentForegroundService
+import com.hambalapps.agymobile.data.engine.OverlayControlBus
+import com.hambalapps.agymobile.data.engine.OverlayThemeColors
 import com.hambalapps.agymobile.ui.chat.ChatScreen
 import com.hambalapps.agymobile.ui.chat.ChatViewModel
 import com.hambalapps.agymobile.ui.chat.PendingAttachmentUi
@@ -160,6 +164,18 @@ class MainActivity : ComponentActivity() {
             val notificationPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission()
             ) { _ -> }
+
+            val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                if (!granted) {
+                    Toast.makeText(
+                        this,
+                        "Microphone permission is needed for Floating HUD voice commands",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
 
             val safeUriHandler = remember {
                 object : UriHandler {
@@ -286,8 +302,12 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(chatViewModel) {
                 chatViewModel.uiEffects.collect { effect ->
-                    if (effect is ChatViewModel.UiEffect.LaunchVoiceInput) {
-                        launchVoiceDictation()
+                    when (effect) {
+                        ChatViewModel.UiEffect.LaunchVoiceInput -> launchVoiceDictation()
+                        ChatViewModel.UiEffect.RequestMicPermission -> {
+                            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                        else -> Unit
                     }
                 }
             }
@@ -328,6 +348,22 @@ class MainActivity : ComponentActivity() {
                 solarLocation = solarLocation,
                 solarEpochMillis = solarEpochMillis
             ) {
+                val activeScheme = MaterialTheme.colorScheme
+                LaunchedEffect(activeScheme) {
+                    OverlayControlBus.updateTheme(
+                        OverlayThemeColors(
+                            surfaceArgb = activeScheme.surfaceContainer.toArgb(),
+                            surfaceHighArgb = activeScheme.surfaceContainerHigh.toArgb(),
+                            onSurfaceArgb = activeScheme.onSurface.toArgb(),
+                            onSurfaceVariantArgb = activeScheme.onSurfaceVariant.toArgb(),
+                            primaryArgb = activeScheme.primary.toArgb(),
+                            onPrimaryArgb = activeScheme.onPrimary.toArgb(),
+                            tertiaryArgb = activeScheme.tertiary.toArgb(),
+                            outlineVariantArgb = activeScheme.outlineVariant.toArgb(),
+                            errorArgb = activeScheme.error.toArgb()
+                        )
+                    )
+                }
                 CompositionLocalProvider(LocalUriHandler provides safeUriHandler) {
                     ChatScreen(
                         state = state,

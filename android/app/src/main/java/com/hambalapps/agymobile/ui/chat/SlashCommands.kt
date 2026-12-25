@@ -14,6 +14,7 @@ enum class LocalSheetTrigger {
     SESSIONS,
     TERMINAL,
     SETTINGS,
+    OVERLAY_HUD,
     ABOUT
 }
 
@@ -98,6 +99,14 @@ object SlashCommandCatalog {
             description = "Open the Artifact Review sheet",
             target = SlashCommandTarget.LOCAL_SHEET,
             sheetTrigger = LocalSheetTrigger.ARTIFACT
+        ),
+        SlashCommandSpec(
+            command = "/hud",
+            aliases = listOf("/overlay"),
+            category = "Tools & Tasks",
+            description = "Launch and configure the Floating Control HUD & screen annotations",
+            target = LocalSheetTrigger.OVERLAY_HUD.let { SlashCommandTarget.LOCAL_SHEET },
+            sheetTrigger = LocalSheetTrigger.OVERLAY_HUD
         ),
         SlashCommandSpec(
             command = "/agents",

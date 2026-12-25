@@ -35,6 +35,11 @@ data class InstalledPluginInfo(
     val hasHooks: Boolean = false
 )
 
+class PluginHooksReviewRequiredException(
+    val command: String,
+    message: String
+) : IllegalStateException(message)
+
 data class SkillItemInfo(
     val name: String,
     val scope: String,
@@ -165,6 +170,13 @@ class PluginMarketplaceManager(
             Result.success(out.ifBlank { "Installed $target" })
         } else {
             val friendly = when {
+                looksLikeHooksReviewPrompt(out) ->
+                    return@withContext Result.failure(
+                        PluginHooksReviewRequiredException(
+                            command = "agy plugin install \"$target\"",
+                            message = "This plugin includes hooks that require interactive review. Opening Terminal to review and confirm."
+                        )
+                    )
                 out.contains("sign in", ignoreCase = true) ||
                     out.contains("auth", ignoreCase = true) ||
                     out.contains("oauth", ignoreCase = true) ->
@@ -175,7 +187,7 @@ class PluginMarketplaceManager(
         }
     }
 
-    suspend fun setPluginEnabled(name: String, enabled: Boolean): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun setPluginEnabled(name: String, enabled: Boolean, hasHooks: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
         val cleanName = name.trim()
         if (cleanName.isBlank() || cleanName.startsWith("-")) {
             return@withContext Result.failure(IllegalArgumentException("Invalid plugin name"))
@@ -185,8 +197,31 @@ class PluginMarketplaceManager(
         }
         val sub = if (enabled) "enable" else "disable"
         val (code, out) = runAgyCli(listOf("plugin", sub, cleanName), timeoutSec = 20L)
-        if (code == 0) Result.success(out.ifBlank { "Plugin $cleanName ${sub}d" })
-        else Result.failure(IllegalStateException(out.ifBlank { "Failed to $sub $cleanName ($code)" }))
+        if (code == 0) {
+            Result.success(out.ifBlank { "Plugin $cleanName ${sub}d" })
+        } else if (enabled && (hasHooks || looksLikeHooksReviewPrompt(out))) {
+            Result.failure(
+                PluginHooksReviewRequiredException(
+                    command = "agy plugin enable \"$cleanName\"",
+                    message = "Enabling $cleanName requires reviewing its hooks interactively. Opening Terminal to confirm."
+                )
+            )
+        } else {
+            Result.failure(IllegalStateException(out.ifBlank { "Failed to $sub $cleanName ($code)" }))
+        }
+    }
+
+    private fun looksLikeHooksReviewPrompt(output: String): Boolean {
+        val lower = output.lowercase()
+        val mentionsHooks = lower.contains("hook")
+        val mentionsPrompt = lower.contains("review") ||
+            lower.contains("confirm") ||
+            lower.contains("tty") ||
+            lower.contains("interactive") ||
+            lower.contains("prompt") ||
+            lower.contains("approval") ||
+            lower.contains("timed out")
+        return mentionsHooks && mentionsPrompt
     }
 
     suspend fun uninstallPlugin(name: String): Result<String> = withContext(Dispatchers.IO) {
@@ -276,6 +311,9 @@ class PluginMarketplaceManager(
             .redirectErrorStream(true)
         pb.environment().putAll(engineManager.buildChildEnvironment())
         val proc = pb.start()
+        // Close stdin immediately so interactive CLI prompts (e.g. agy 1.6.2+ hooks review)
+        // fail fast instead of hanging until timeout.
+        runCatching { proc.outputStream.close() }
         val buf = StringBuffer()
         val readerThread = Thread {
             runCatching {

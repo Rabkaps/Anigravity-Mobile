@@ -3,6 +3,17 @@
 A native Kotlin + Jetpack Compose **Material 3 Expressive** Android client for **Antigravity CLI (`agy`)**, speaking the official **Agent Client Protocol (`agy acp`)** through a lightweight bridge daemon (`agy-bridge`) with auto-detecting Android device control (`su` → `Shizuku` → `Termux:API`).
 In simple words, this apps installs the offical agy cli on Android's native terminal and acts as a gui wrapper for it.
 
+> **Not affiliated with Google.** This is an unofficial, open-source Android client for the Antigravity CLI (`agy`).
+>
+> Google's official Antigravity mobile app is mainly a companion for pairing with your desktop over WebRTC or running cloud-hosted remote agents (requires Android 14+ and isn't available in every region yet).
+>
+> This app takes a different approach:
+> - **Runs `agy` right on your phone** — no laptop or cloud VM needed. It packs its own local runtime (git, node, and optional Android build tools) and works down to Android 8.
+> - **Can actually see and use your phone** — through an optional rootless Accessibility service, floating HUD, and on-screen highlights (plus optional root/Shizuku shell access if you have it).
+> - **Still supports remote machines** — you can point it at your own PC or server using `agy-bridge` if you want.
+>
+> If you just want a simple, official remote dashboard for your desktop or cloud agents, use Google's app. If you want `agy` running natively on Android with device control, that's what this is for.
+
 ## Architecture
 
 - **`bridge/`** — Node.js + TypeScript daemon (`agy-bridge`) & MCP server (`android-control-mcp`), bundled directly inside the APK (`assets/bridge/`):
