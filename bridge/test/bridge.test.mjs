@@ -421,3 +421,37 @@ test("ArtemisClient supports annotate, clearAnnotations, updateHud, and paused g
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("ArtemisClient action passes through closed-loop screenSummary fields", async () => {
+  const TOKEN = "closed-loop-token";
+  const server = http.createServer((req, res) => {
+    if (req.url === "/action" && req.headers["x-agy-token"] === TOKEN) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        ok: true,
+        message: "Found and tapped \"Mr. X\" (#4) after 3 scrolls",
+        method: "scrollToText+tap",
+        foregroundPackage: "com.samsung.android.app.contacts",
+        nodeCount: 12,
+        screenSummary: "[Screen: contacts | 12 nodes]\n#0 [TextView] \"Mr. X\"",
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  try {
+    const client = new ArtemisClient(port, TOKEN);
+    const res = await client.action({ action: "scroll_to_text", text: "Mr. X", tapWhenFound: true });
+    assert.equal(res?.ok, true);
+    assert.equal(res?.method, "scrollToText+tap");
+    assert.equal(res?.foregroundPackage, "com.samsung.android.app.contacts");
+    assert.equal(res?.nodeCount, 12);
+    assert.ok(res?.screenSummary?.includes("Mr. X"));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

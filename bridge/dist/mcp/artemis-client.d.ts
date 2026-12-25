@@ -50,6 +50,9 @@ export interface ArtemisActionResult {
     message: string;
     method?: string;
     paused?: boolean;
+    foregroundPackage?: string;
+    nodeCount?: number;
+    screenSummary?: string;
     error?: string;
 }
 export interface AnnotationSpec {

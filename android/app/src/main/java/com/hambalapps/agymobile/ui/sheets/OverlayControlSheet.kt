@@ -58,6 +58,8 @@ fun OverlayControlSheet(
     onToggleEdgeAura: (Boolean) -> Unit,
     onToggleTapRipple: (Boolean) -> Unit,
     onToggleVoiceReplies: (Boolean) -> Unit,
+    fastHudSessionEnabled: Boolean = true,
+    onToggleFastHudSession: (Boolean) -> Unit = {},
     onOpenAccessibilitySettings: () -> Unit,
     onOpenAppInfoSettings: () -> Unit,
     onDismiss: () -> Unit,
@@ -303,6 +305,12 @@ fun OverlayControlSheet(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    HudToggleRow(
+                        title = "Fast HUD session (Flash)",
+                        subtitle = "Runs Floating HUD tasks in a clean low-latency side session with live screen pre-loading and auto-selected Flash/low thinking (uses your Antigravity sign-in).",
+                        checked = fastHudSessionEnabled,
+                        onCheckedChange = onToggleFastHudSession
+                    )
                     HudToggleRow(
                         title = "Auto-show HUD when agent acts",
                         subtitle = "Display the floating pill automatically whenever Antigravity inspects or controls the screen.",

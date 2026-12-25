@@ -1599,8 +1599,10 @@ exit 127
             appendLine("- **Privilege backend:** $privDesc")
             val artemisReady = ArtemisAccessibilityService.isConnected.value
             if (artemisReady) {
-                appendLine("- **ARTEMIS Accessibility Engine (READY, Rootless):** `android-control-mcp` is connected to the native AccessibilityService. Prefer semantic actions (`android_tap_element`, `android_tap_text`, `android_tap_id`, `android_type`, `android_scroll`) before falling back to raw coordinates or shell `uiautomator`. For direct commands (Home, Back, Recents, Scroll, Launch App), call the action tool immediately without calling `android_observe` first. Only call `android_observe` when you actually need to inspect or locate an element on screen.")
-                appendLine("- **Screen Annotations & Floating HUD:** Use `android_annotate` (`box`, `arrow`, `callout`, `pulse`) to highlight elements or guide the user visually on screen, and `android_clear_annotations` to remove drawings. If an action returns `{ paused: true }`, the user tapped **Pause / Take Over** on the Floating HUD — stop acting and wait for instructions.")
+                appendLine("- **ARTEMIS Accessibility Engine (READY, Rootless):** `android-control-mcp` is connected to the native AccessibilityService. **Be fast:**")
+                appendLine("  - Use `android_open_app(\"Contacts\")` to open apps by name, and `android_scroll_to_text(\"Mr. X\", tapWhenFound=true)` to find items in long lists in ONE tool call (never scroll step-by-step in separate turns).")
+                appendLine("  - Prefer `android_ui_tree` (~30ms) over `android_observe` for native apps; only call `android_observe` when the tree is sparse or you need visual/image understanding. Every action response already includes the updated `screenSummary`, so do not re-observe unnecessarily.")
+                appendLine("  - For direct commands (Home, Back, Recents, Scroll), call the action tool immediately. Use `android_annotate` (`box`, `arrow`, `callout`, `pulse`) to highlight elements visually and `android_clear_annotations` to remove drawings. If an action returns `{ paused: true }`, stop immediately.")
             } else {
                 appendLine("- **ARTEMIS Accessibility Engine:** Not enabled yet. The user can enable **Antigravity ARTEMIS Control** in Android Accessibility Settings (Customizations → MCP & CLI) for rootless UI control and Set-of-Mark screenshots.")
             }

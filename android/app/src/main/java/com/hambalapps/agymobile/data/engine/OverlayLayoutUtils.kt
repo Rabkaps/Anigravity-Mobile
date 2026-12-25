@@ -194,3 +194,135 @@ fun matchFastOverlayCommand(rawText: String): FastOverlayCommand? {
         else -> null
     }
 }
+
+data class InstalledAppEntry(
+    val label: String,
+    val packageName: String
+)
+
+/**
+ * Formats a compact, token-efficient summary of visible/actionable UI nodes
+ * so the model knows what is on screen immediately without taking a full screenshot.
+ */
+fun formatCompactUiTreeForPrompt(
+    foregroundPackage: String,
+    nodes: List<ArtemisUiNode>,
+    maxNodes: Int = 60
+): String {
+    val appName = foregroundPackage.substringAfterLast('.').ifBlank { "unknown" }
+    if (nodes.isEmpty()) {
+        return "[Screen: $appName | 0 visible nodes — call android_observe if visual inspection is needed]"
+    }
+    val sb = StringBuilder()
+    val shown = nodes.take(maxNodes.coerceAtLeast(1))
+    sb.append("[Screen: ").append(appName).append(" | ").append(nodes.size).append(" nodes")
+    if (nodes.size > shown.size) sb.append(" (showing first ").append(shown.size).append(")")
+    sb.append("]")
+
+    for (n in shown) {
+        val flags = buildList {
+            if (n.clickable) add("clickable")
+            if (n.editable) add("editable")
+            if (n.scrollable) add("scrollable")
+            if (n.checked == true) add("checked")
+            if (n.focused) add("focused")
+        }
+        val flagStr = if (flags.isNotEmpty()) ", ${flags.joinToString(",")}" else ""
+        val text = n.text?.replace('\n', ' ')?.trim()?.take(60)
+        val desc = n.contentDesc?.replace('\n', ' ')?.trim()?.take(50)
+        sb.append("\n#").append(n.index).append(" [").append(n.className).append(flagStr).append("]")
+        if (!text.isNullOrEmpty()) sb.append(" \"").append(text).append("\"")
+        if (!desc.isNullOrEmpty() && desc != text) sb.append(" desc=\"").append(desc).append("\"")
+    }
+    return sb.toString()
+}
+
+/**
+ * Lightweight fingerprint of visible nodes used to detect end-of-list during `scrollToText`.
+ */
+fun computeUiTreeSignature(nodes: List<ArtemisUiNode>): String {
+    if (nodes.isEmpty()) return "empty"
+    return nodes.take(80).joinToString("|") { n ->
+        "${n.text.orEmpty()}:${n.contentDesc.orEmpty()}:${n.bounds.left},${n.bounds.top}"
+    }
+}
+
+/**
+ * Fuzzy-matches a spoken or typed app name (e.g. "Contacts", "WhatsApp", "Settings")
+ * against installed launcher apps.
+ */
+fun findBestMatchingApp(
+    query: String,
+    apps: List<InstalledAppEntry>
+): InstalledAppEntry? {
+    val q = query.trim().lowercase().replace(Regex("\\s+"), " ")
+    if (q.isEmpty() || apps.isEmpty()) return null
+
+    var best: InstalledAppEntry? = null
+    var bestScore = 0
+
+    val qTokens = q.split(' ').filter { it.isNotBlank() }
+
+    for (app in apps) {
+        val label = app.label.trim().lowercase()
+        val pkg = app.packageName.trim().lowercase()
+        val score = when {
+            label == q -> 100
+            pkg == q -> 95
+            label.startsWith(q) -> 85
+            label.contains(q) -> 75
+            pkg.endsWith(".$q") -> 70
+            pkg.contains(q) -> 60
+            qTokens.isNotEmpty() && qTokens.all { label.contains(it) } -> 55
+            qTokens.isNotEmpty() && qTokens.any { it.length >= 3 && (label.contains(it) || pkg.contains(it)) } -> 30
+            else -> 0
+        }
+        if (score > bestScore) {
+            bestScore = score
+            best = app
+        }
+    }
+    return if (bestScore > 0) best else null
+}
+
+/**
+ * Picks the fastest low-latency model value from ACP `(value, displayName)` choices.
+ */
+fun pickFastestModelChoice(availableChoices: List<Pair<String, String>>): String? {
+    if (availableChoices.isEmpty()) return null
+    var bestValue: String? = null
+    var bestScore = Int.MIN_VALUE
+
+    for ((value, name) in availableChoices) {
+        val hay = "$value $name".lowercase()
+        var score = 0
+        if (hay.contains("flash-lite") || hay.contains("flash_lite") || hay.contains("flash lite")) score += 100
+        else if (hay.contains("flash")) score += 80
+        else if (hay.contains("hydrogen")) score += 70
+        else if (hay.contains("mini") || hay.contains("haiku")) score += 60
+
+        if (hay.contains("low")) score += 15
+        if (hay.contains("minimal")) score += 20
+        if (hay.contains("orchestrator")) score -= 80
+        if (hay.contains("opus") || hay.contains("ultra")) score -= 70
+        if (hay.contains("pro") || hay.contains("carbon")) score -= 40
+        if (hay.contains("xhigh") || hay.contains("high")) score -= 25
+
+        if (score > bestScore) {
+            bestScore = score
+            bestValue = value
+        }
+    }
+    return if (bestScore > 0) bestValue else null
+}
+
+/**
+ * Picks the lowest thinking effort level available for snappy HUD responses.
+ */
+fun pickLowestEffortChoice(availableValues: List<String>): String? {
+    val preferred = listOf("minimal", "none", "low", "medium")
+    for (target in preferred) {
+        availableValues.firstOrNull { it.equals(target, ignoreCase = true) }?.let { return it }
+    }
+    return null
+}

@@ -204,6 +204,19 @@ object ArtemisBridgeServer {
                         if (OverlayControlBus.state.value.isPausedByUser && outcome.method == "paused_gate") {
                             put("paused", true)
                         }
+                        if (outcome.ok && req.optBoolean("returnState", true)) {
+                            val postSnap = svc.captureUiTree()
+                            put("foregroundPackage", postSnap.foregroundPackage)
+                            put("nodeCount", postSnap.nodes.size)
+                            put(
+                                "screenSummary",
+                                formatCompactUiTreeForPrompt(
+                                    postSnap.foregroundPackage,
+                                    postSnap.nodes,
+                                    maxNodes = 60
+                                )
+                            )
+                        }
                     }
                     sendJson(
                         sock,
@@ -344,9 +357,11 @@ object ArtemisBridgeServer {
             "long_press" -> "Long-pressing screen"
             "swipe" -> "Swiping screen"
             "scroll" -> "Scrolling ${req.optString("direction", "down")}"
+            "scroll_to_text" -> "Finding \"${req.optString("text").take(20)}\""
             "type" -> "Typing text…"
             "global" -> "Pressing ${req.optString("name")}"
             "launch_app" -> "Opening ${req.optString("packageName").substringAfterLast('.')}"
+            "open_app" -> "Opening ${req.optString("query").take(20)}"
             else -> null
         }
         if (stepCaption != null) {
@@ -388,6 +403,13 @@ object ArtemisBridgeServer {
                 waitSettleMs
             )
             "scroll" -> svc.scroll(req.optString("direction", "down"), waitSettleMs)
+            "scroll_to_text" -> svc.scrollToText(
+                query = req.optString("text"),
+                direction = req.optString("direction", "down"),
+                maxScrolls = req.optInt("maxScrolls", 12),
+                tapWhenFound = req.optBoolean("tapWhenFound", false),
+                exact = req.optBoolean("exact", false)
+            )
             "type" -> svc.typeText(
                 text = req.optString("text"),
                 index = if (req.has("index") && !req.isNull("index")) req.optInt("index") else null,
@@ -403,6 +425,7 @@ object ArtemisBridgeServer {
                 ArtemisActionOutcome(true, "UI settled", method = "waitForUiSettle")
             }
             "launch_app" -> svc.launchApp(req.optString("packageName"), waitSettleMs)
+            "open_app" -> svc.openAppByName(req.optString("query"), waitSettleMs.coerceAtLeast(800L))
             else -> ArtemisActionOutcome(false, "Unknown action: $action")
         }
     }

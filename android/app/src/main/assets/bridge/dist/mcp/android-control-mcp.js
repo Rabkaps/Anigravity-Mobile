@@ -226,6 +226,50 @@ server.tool("android_scroll", "Scroll the screen in a direction (up, down, left,
         isError: true,
     };
 });
+server.tool("android_scroll_to_text", "Fast compound search: scrolls a list locally on-device (~380ms/step, single tool call!) until text or contentDescription appears, or until reaching the end of the list. Optionally taps the match immediately.", {
+    text: z.string().min(1),
+    direction: z.enum(["down", "up", "left", "right"]).default("down"),
+    maxScrolls: z.number().int().min(1).max(30).default(12),
+    tapWhenFound: z.boolean().default(false),
+    exact: z.boolean().default(false),
+}, async ({ text, direction, maxScrolls, tapWhenFound, exact }) => {
+    const res = await artemis.action({ action: "scroll_to_text", text, direction, maxScrolls, tapWhenFound, exact }, 30_000);
+    if (res) {
+        return {
+            content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+            isError: !res.ok,
+        };
+    }
+    return {
+        content: [
+            {
+                type: "text",
+                text: "android_scroll_to_text requires Antigravity ARTEMIS Control Accessibility Service to be enabled.",
+            },
+        ],
+        isError: true,
+    };
+});
+server.tool("android_open_app", "Launch any installed Android app by human name (e.g. 'Contacts', 'WhatsApp', 'Settings', 'YouTube') or exact package name. Returns the newly opened screen's compact UI tree immediately.", {
+    query: z.string().min(1),
+}, async ({ query }) => {
+    const res = await artemis.action({ action: "open_app", query });
+    if (res) {
+        return {
+            content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+            isError: !res.ok,
+        };
+    }
+    return {
+        content: [
+            {
+                type: "text",
+                text: "android_open_app requires Antigravity ARTEMIS Control Accessibility Service to be enabled.",
+            },
+        ],
+        isError: true,
+    };
+});
 server.tool("android_annotate", "Draw non-blocking visual overlays on the Android screen (highlight boxes, curved arrows, concentric pulse rings, and callout tooltips) to guide the user or explain UI elements. Automatically hidden during screenshots.", {
     annotations: z
         .array(z.object({
@@ -347,7 +391,7 @@ server.tool("android_screenshot", "Capture the current Android screen image (use
         ],
     };
 });
-server.tool("android_ui_tree", "Dump and parse the current Android UI hierarchy into compact clickable/text nodes with center coordinates.", {}, async () => {
+server.tool("android_ui_tree", "Fastest (~30ms) way to inspect native Android screens: returns compact indexed UI nodes with text, contentDesc, flags, and coordinates. Prefer this over android_observe for native apps (Contacts, Settings, WhatsApp); use android_observe only when visual/screenshot context is needed.", {}, async () => {
     const obs = await artemis.observe({ includeScreenshot: false });
     if (obs?.ok) {
         return {

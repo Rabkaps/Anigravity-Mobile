@@ -847,6 +847,8 @@ fun ChatScreen(
             onToggleEdgeAura = viewModel::setOverlayEdgeAura,
             onToggleTapRipple = viewModel::setOverlayTapRipple,
             onToggleVoiceReplies = viewModel::setOverlayVoiceReplies,
+            fastHudSessionEnabled = state.preferences?.overlayFastSession ?: true,
+            onToggleFastHudSession = viewModel::setOverlayFastSession,
             onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
             onOpenAppInfoSettings = viewModel::openAppInfoSettings,
             isDesktop = isDesktopDialogs,

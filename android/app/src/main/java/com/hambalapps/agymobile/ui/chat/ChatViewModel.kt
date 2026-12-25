@@ -29,7 +29,10 @@ import com.hambalapps.agymobile.data.engine.OverlayHudPhase
 import com.hambalapps.agymobile.data.engine.OverlayUserCommand
 import com.hambalapps.agymobile.data.engine.PluginHooksReviewRequiredException
 import com.hambalapps.agymobile.data.engine.PluginMarketplaceManager
+import com.hambalapps.agymobile.data.engine.formatCompactUiTreeForPrompt
 import com.hambalapps.agymobile.data.engine.matchFastOverlayCommand
+import com.hambalapps.agymobile.data.engine.pickFastestModelChoice
+import com.hambalapps.agymobile.data.engine.pickLowestEffortChoice
 import com.hambalapps.agymobile.data.engine.QuotaClient
 import com.hambalapps.agymobile.data.engine.ShizukuBridge
 import com.hambalapps.agymobile.data.engine.StandaloneEngineManager
@@ -143,6 +146,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var btwSessionId: String? = null
     @Volatile
     private var activeBtwAgentMessageId: String? = null
+    @Volatile
+    private var hudSessionId: String? = null
+    private var hudJob: Job? = null
+    private var hudTurnCount: Int = 0
+    private var hudLastUsedMs: Long = 0L
+    private val hudResponseBuffer = StringBuilder()
     private val liveSessions = ConcurrentHashMap<String, LiveChatSession>()
 
     private val terminalTaskStatuses = setOf("completed", "failed", "error", "cancelled", "done")
@@ -209,6 +218,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             OverlayControlBus.commands.collect { cmd ->
                 when (cmd) {
                     OverlayUserCommand.StopAgent -> {
+                        cancelHudJob()
                         cancelTurn()
                         OverlayControlBus.clearAnnotations()
                         OverlayControlBus.updateStep(OverlayHudPhase.IDLE, "Stopped", recordHistory = true)
@@ -245,15 +255,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             return@collect
                         }
-                        val fgApp = OverlayControlBus.state.value.foregroundApp
-                            .substringAfterLast('.')
-                            .ifBlank { "current app" }
-                        val prompt = if (cmd.includeScreenHint && !isAppInForeground) {
-                            "[Floating HUD over $fgApp] Be fast and concise. For direct actions (Home/Back/Recents/Scroll/Launch App), call the action tool immediately without android_observe. Only call android_observe when you need to inspect or locate something on screen.\n${cmd.text}"
+                        val useFastHudSession = _uiState.value.preferences?.overlayFastSession != false &&
+                            isStandaloneActive() &&
+                            _uiState.value.connectionState == BridgeConnectionState.CONNECTED
+                        if (useFastHudSession) {
+                            sendFastHudPrompt(cmd.text)
                         } else {
-                            cmd.text
+                            val screenCtx = withContext(Dispatchers.IO) {
+                                ArtemisAccessibilityService.instance?.captureUiTree()?.let { snap ->
+                                    formatCompactUiTreeForPrompt(snap.foregroundPackage, snap.nodes, maxNodes = 60)
+                                }
+                            }
+                            val prompt = if (!screenCtx.isNullOrBlank() && cmd.includeScreenHint && !isAppInForeground) {
+                                "$screenCtx\n\n[Floating HUD command] Be fast and concise. Use android_open_app for apps and android_scroll_to_text to find items in lists in one call.\n${cmd.text}"
+                            } else {
+                                cmd.text
+                            }
+                            sendPrompt(overridePrompt = prompt)
                         }
-                        sendPrompt(overridePrompt = prompt)
                     }
                     OverlayUserCommand.OpenMainApp -> {
                         runCatching {
@@ -461,6 +480,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     acpPermissionReply(event.request.rpcId, rejectId)
                     return
                 }
+                if (hudSessionId != null && reqSid == hudSessionId) {
+                    val allowId = event.request.options.firstOrNull { it.kind == "allow_once" }?.optionId
+                        ?: event.request.options.firstOrNull { !it.kind.startsWith("reject") }?.optionId
+                    acpPermissionReply(event.request.rpcId, allowId)
+                    return
+                }
                 val curSid = _uiState.value.sessionId
                 if (reqSid.isNotEmpty() && curSid != null && reqSid != curSid && !liveSessions.containsKey(reqSid)) return
                 val policy = _uiState.value.preferences?.permissionPolicy ?: "request_review"
@@ -502,6 +527,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     acpElicitationReply(event.request.rpcId, "decline", emptyMap())
                     return
                 }
+                if (hudSessionId != null && reqSid == hudSessionId) {
+                    acpElicitationReply(event.request.rpcId, "decline", emptyMap())
+                    return
+                }
                 val curSid = _uiState.value.sessionId
                 if (reqSid.isNotEmpty() && curSid != null && reqSid != curSid && !liveSessions.containsKey(reqSid)) return
                 _uiState.update {
@@ -535,6 +564,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         btwJob = null
         btwSessionId = null
         activeBtwAgentMessageId = null
+        cancelHudJob()
+        hudSessionId = null
+        hudTurnCount = 0
         clearAllLiveSessions(sendCancel = false)
         _uiState.update { it.copy(statusBanner = null, btwIsStreaming = false, workspaceCwd = profile.defaultCwd.ifBlank { engineManager.homeDir.absolutePath }) }
         if (profile.isStandalone) {
@@ -2051,6 +2083,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         btwJob = null
         btwSessionId = null
         activeBtwAgentMessageId = null
+        cancelHudJob()
+        hudSessionId = null
+        hudTurnCount = 0
 
         _uiState.update { state ->
             state.copy(
@@ -2145,6 +2180,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         btwJob = null
         btwSessionId = null
         activeBtwAgentMessageId = null
+        cancelHudJob()
+        hudSessionId = null
+        hudTurnCount = 0
         _uiState.update {
             it.copy(
                 sessionId = null,
@@ -2314,6 +2352,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         btwJob = null
         btwSessionId = null
         activeBtwAgentMessageId = null
+        cancelHudJob()
+        hudSessionId = null
+        hudTurnCount = 0
         loadingSessionId = sessionId
         _uiState.update {
             it.copy(
@@ -2744,6 +2785,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         btwJob = null
         btwSessionId = null
         activeBtwAgentMessageId = null
+        cancelHudJob()
+        hudSessionId = null
+        hudTurnCount = 0
 
         if (canKeepEngineAlive || !isStandaloneActive()) {
             snapshotCurrentForegroundSession()
@@ -3044,6 +3088,176 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setOverlayVoiceReplies(enabled: Boolean) {
         viewModelScope.launch { settingsRepo.setOverlayVoiceReplies(enabled) }
+    }
+
+    fun setOverlayFastSession(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setOverlayFastSession(enabled) }
+    }
+
+    private fun cancelHudJob() {
+        hudJob?.cancel()
+        hudJob = null
+        val sid = hudSessionId
+        if (!sid.isNullOrBlank()) {
+            acpNotify(
+                method = "session/cancel",
+                params = buildJsonObject { put("sessionId", sid) }
+            )
+        }
+    }
+
+    /**
+     * Runs Floating HUD voice/text commands in a dedicated, low-latency side session pinned
+     * to the fastest Flash/low-thinking model, pre-loading the live UI tree so the agent acts
+     * accurately in 1–2 tool calls without bloating or stalling the main chat thread.
+     */
+    private fun sendFastHudPrompt(rawCommand: String) {
+        val text = rawCommand.trim()
+        if (text.isEmpty()) return
+        cancelHudJob()
+        synchronized(hudResponseBuffer) { hudResponseBuffer.setLength(0) }
+
+        val now = System.currentTimeMillis()
+        if (hudTurnCount >= 6 || (hudLastUsedMs > 0L && now - hudLastUsedMs > 5 * 60_000L)) {
+            hudSessionId = null
+            hudTurnCount = 0
+        }
+        hudLastUsedMs = now
+
+        val cwd = _uiState.value.workspaceCwd.ifBlank { engineHomePath }
+        OverlayControlBus.updateStep(OverlayHudPhase.OBSERVING, text.take(36), recordHistory = true)
+
+        hudJob = viewModelScope.launch {
+            try {
+                var sid = hudSessionId
+                if (sid.isNullOrBlank()) {
+                    val res = acpRequest(
+                        method = "session/new",
+                        params = buildJsonObject {
+                            put("cwd", cwd)
+                            put("mcpServers", JsonArray(emptyList()))
+                            put("_meta", buildJsonObject {
+                                put("antigravity", buildJsonObject {
+                                    put("systemPrompt", buildJsonObject {
+                                        put(
+                                            "append",
+                                            "You are the fast on-device Android phone-control agent running from the Floating HUD. " +
+                                                "Be ultra fast, concise, and accurate. Act immediately without long reasoning. " +
+                                                "Every user message includes the live [Screen: ...] UI tree, and every action response already returns the updated screenSummary — do NOT call android_observe unless the tree is empty/sparse or the user explicitly asks about visual/image content. " +
+                                                "Use android_open_app(\"Name\") to launch apps by name, android_scroll_to_text(\"Text\", tapWhenFound=true) to find items in long lists in ONE call, android_tap_element / android_tap_text / android_type for UI interaction, and android_annotate to highlight elements visually. " +
+                                                "If an action returns { paused: true }, stop immediately. Reply in 1 short sentence when done."
+                                        )
+                                    })
+                                })
+                            })
+                        },
+                        skipAndroidMcp = false
+                    )
+                    val setup = AcpParser.parseSessionSetupResult(res)
+                    val createdId = setup.sessionId.takeIf { it.isNotBlank() }
+                        ?: error("Could not start fast HUD session.")
+                    sid = createdId
+                    hudSessionId = createdId
+                    hudTurnCount = 0
+                    viewModelScope.launch { settingsRepo.addHiddenSessionId(createdId) }
+
+                    // Pin fastest Flash/low-effort model on this side session (never affects main chat)
+                    val modelOpt = setup.configOptions.firstOrNull {
+                        it.isLegacyModel || it.category == "model" || it.id == "model"
+                    }
+                    val fastestModel = modelOpt?.let { opt ->
+                        pickFastestModelChoice(opt.options.map { it.value to it.name })
+                    }
+                    if (modelOpt != null && fastestModel != null && modelOpt.currentValue != fastestModel) {
+                        runCatching {
+                            if (modelOpt.isLegacyModel) {
+                                acpRequest(
+                                    method = "session/set_model",
+                                    params = buildJsonObject {
+                                        put("sessionId", createdId)
+                                        put("modelId", fastestModel)
+                                    }
+                                )
+                            } else {
+                                acpRequest(
+                                    method = "session/set_config_option",
+                                    params = buildJsonObject {
+                                        put("sessionId", createdId)
+                                        put("configId", modelOpt.id)
+                                        put("value", fastestModel)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    val effortOpt = setup.configOptions.firstOrNull {
+                        it.category == "thought_level" ||
+                            it.id.contains("thought", ignoreCase = true) ||
+                            it.id.contains("effort", ignoreCase = true)
+                    }
+                    val lowestEffort = effortOpt?.let { opt ->
+                        pickLowestEffortChoice(opt.options.map { it.value })
+                    }
+                    if (effortOpt != null && lowestEffort != null && effortOpt.currentValue != lowestEffort) {
+                        runCatching {
+                            acpRequest(
+                                method = "session/set_config_option",
+                                params = buildJsonObject {
+                                    put("sessionId", createdId)
+                                    put("configId", effortOpt.id)
+                                    put("value", lowestEffort)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                val liveScreen = withContext(Dispatchers.IO) {
+                    ArtemisAccessibilityService.instance?.captureUiTree()?.let { snap ->
+                        formatCompactUiTreeForPrompt(snap.foregroundPackage, snap.nodes, maxNodes = 60)
+                    }
+                }
+                val fullPrompt = if (!liveScreen.isNullOrBlank()) {
+                    "$liveScreen\n\nCommand: $text"
+                } else {
+                    "Command: $text"
+                }
+
+                hudTurnCount++
+                hudLastUsedMs = System.currentTimeMillis()
+                acpRequest(
+                    method = "session/prompt",
+                    params = buildJsonObject {
+                        put("sessionId", sid)
+                        put("prompt", buildJsonArray {
+                            add(buildJsonObject {
+                                put("type", "text")
+                                put("text", fullPrompt)
+                            })
+                        })
+                    },
+                    timeoutMs = 120_000L
+                )
+
+                val finalReply = synchronized(hudResponseBuffer) { hudResponseBuffer.toString().trim() }
+                val caption = finalReply.lineSequence().firstOrNull { it.isNotBlank() }?.take(44) ?: "Done"
+                OverlayControlBus.updateStep(OverlayHudPhase.IDLE, caption, recordHistory = true)
+                if (OverlayControlBus.state.value.voiceRepliesEnabled && finalReply.isNotBlank()) {
+                    OverlayControlBus.emitSpeak(finalReply)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                OverlayControlBus.updateStep(
+                    OverlayHudPhase.ERROR,
+                    (err.message ?: "HUD task failed").take(40),
+                    recordHistory = true
+                )
+            } finally {
+                hudJob = null
+            }
+        }
     }
 
     fun installPlugin(specOrUrl: String) {
@@ -3490,6 +3704,32 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleSessionUpdate(event: AcpSessionEvent) {
+        if (hudSessionId != null && event.sessionId == hudSessionId) {
+            when (event) {
+                is AcpSessionEvent.AgentMessageChunk -> {
+                    synchronized(hudResponseBuffer) {
+                        hudResponseBuffer.append(event.text)
+                    }
+                }
+                is AcpSessionEvent.ToolCallEvent -> {
+                    if (event.status == "in_progress" || event.status == "pending") {
+                        val cleanTitle = event.title
+                            .replace("android_", "")
+                            .replace('_', ' ')
+                            .take(30)
+                        if (cleanTitle.isNotBlank()) {
+                            OverlayControlBus.updateStep(
+                                phase = OverlayHudPhase.ACTING,
+                                caption = cleanTitle,
+                                recordHistory = false
+                            )
+                        }
+                    }
+                }
+                else -> Unit
+            }
+            return
+        }
         if (btwSessionId != null && event.sessionId == btwSessionId) {
             if (event is AcpSessionEvent.AgentMessageChunk) {
                 val targetId = activeBtwAgentMessageId
@@ -3990,6 +4230,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         btwJob?.cancel()
+        hudJob?.cancel()
         sessionCreateJob?.cancel()
         clearAllLiveSessions(sendCancel = false)
         AgentForegroundService.clearAttention(getApplication())

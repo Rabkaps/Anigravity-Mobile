@@ -1,11 +1,19 @@
 package com.hambalapps.agymobile
 
+import com.hambalapps.agymobile.data.engine.ArtemisBounds
+import com.hambalapps.agymobile.data.engine.ArtemisUiNode
 import com.hambalapps.agymobile.data.engine.FastOverlayCommand
+import com.hambalapps.agymobile.data.engine.InstalledAppEntry
 import com.hambalapps.agymobile.data.engine.clampCalloutPosition
 import com.hambalapps.agymobile.data.engine.computeArrowStart
+import com.hambalapps.agymobile.data.engine.computeUiTreeSignature
+import com.hambalapps.agymobile.data.engine.findBestMatchingApp
+import com.hambalapps.agymobile.data.engine.formatCompactUiTreeForPrompt
 import com.hambalapps.agymobile.data.engine.isAnnotationExpired
 import com.hambalapps.agymobile.data.engine.matchFastOverlayCommand
 import com.hambalapps.agymobile.data.engine.parseHexColorArgb
+import com.hambalapps.agymobile.data.engine.pickFastestModelChoice
+import com.hambalapps.agymobile.data.engine.pickLowestEffortChoice
 import com.hambalapps.agymobile.data.engine.snapOrbToHorizontalEdge
 import com.hambalapps.agymobile.data.engine.stripMarkdownForSpeech
 import org.junit.Assert.assertEquals
@@ -117,5 +125,60 @@ class OverlayLayoutUtilsTest {
         )
         assertNull(matchFastOverlayCommand("go to home screen and open YouTube"))
         assertNull(matchFastOverlayCommand("scroll down to find battery"))
+    }
+
+    @Test
+    fun formatCompactUiTree_andSignature_produceCompactDeterministicOutput() {
+        val nodes = listOf(
+            ArtemisUiNode(
+                index = 0, id = "search", text = null, contentDesc = "Search contacts",
+                className = "EditText", packageName = "com.samsung.android.app.contacts",
+                clickable = true, scrollable = false, editable = true, checkable = false,
+                checked = null, focused = false, enabled = true,
+                bounds = ArtemisBounds(40, 120, 1000, 220)
+            ),
+            ArtemisUiNode(
+                index = 1, id = null, text = "Mr. X", contentDesc = null,
+                className = "TextView", packageName = "com.samsung.android.app.contacts",
+                clickable = true, scrollable = false, editable = false, checkable = false,
+                checked = null, focused = false, enabled = true,
+                bounds = ArtemisBounds(40, 300, 900, 420)
+            )
+        )
+        val formatted = formatCompactUiTreeForPrompt("com.samsung.android.app.contacts", nodes, maxNodes = 1)
+        assertTrue(formatted.contains("[Screen: contacts | 2 nodes (showing first 1)]"))
+        assertTrue(formatted.contains("#0 [EditText, clickable,editable] desc=\"Search contacts\""))
+        assertFalse(formatted.contains("Mr. X"))
+
+        val sigA = computeUiTreeSignature(nodes)
+        val sigB = computeUiTreeSignature(nodes.take(1))
+        assertEquals(sigA, computeUiTreeSignature(nodes))
+        assertFalse(sigA == sigB)
+    }
+
+    @Test
+    fun findBestMatchingApp_ranksLabelAndPackageMatches() {
+        val apps = listOf(
+            InstalledAppEntry("Settings", "com.android.settings"),
+            InstalledAppEntry("Contacts", "com.samsung.android.app.contacts"),
+            InstalledAppEntry("WhatsApp Business", "com.whatsapp.w4b"),
+            InstalledAppEntry("WhatsApp", "com.whatsapp")
+        )
+        assertEquals("com.samsung.android.app.contacts", findBestMatchingApp("contacts", apps)?.packageName)
+        assertEquals("com.whatsapp", findBestMatchingApp("WhatsApp", apps)?.packageName)
+        assertNull(findBestMatchingApp("nonexistentappxyz", apps))
+    }
+
+    @Test
+    fun pickFastestModelChoice_andLowestEffort_preferLowLatency() {
+        val models = listOf(
+            "orchestrator-neon" to "Orchestrator (Neon)",
+            "gemini-4-carbon-high" to "Gemini 4 Carbon (High)",
+            "gemini-3-flash-low" to "Gemini 3 Flash (Low)",
+            "gemini-3-flash-lite" to "Gemini 3 Flash Lite"
+        )
+        assertEquals("gemini-3-flash-lite", pickFastestModelChoice(models))
+        assertEquals("low", pickLowestEffortChoice(listOf("high", "medium", "low")))
+        assertEquals("minimal", pickLowestEffortChoice(listOf("high", "low", "minimal")))
     }
 }

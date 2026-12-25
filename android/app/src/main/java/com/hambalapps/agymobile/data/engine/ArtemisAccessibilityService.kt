@@ -820,6 +820,126 @@ class ArtemisAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun openAppByName(query: String, waitSettleMs: Long = 900L): ArtemisActionOutcome {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return ArtemisActionOutcome(false, "App name query is empty")
+
+        // Direct package match fast path
+        if (trimmed.contains('.') && packageManager.getLaunchIntentForPackage(trimmed) != null) {
+            return launchApp(trimmed, waitSettleMs)
+        }
+
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = runCatching {
+            packageManager.queryIntentActivities(launcherIntent, 0).mapNotNull { ri ->
+                val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+                val label = ri.loadLabel(packageManager)?.toString()?.trim().orEmpty()
+                if (label.isEmpty() && pkg.isEmpty()) null else InstalledAppEntry(label, pkg)
+            }
+        }.getOrDefault(emptyList())
+
+        val match = findBestMatchingApp(trimmed, apps)
+            ?: return ArtemisActionOutcome(false, "No installed launcher app matching \"$trimmed\"")
+
+        val res = launchApp(match.packageName, waitSettleMs)
+        return if (res.ok) {
+            ArtemisActionOutcome(true, "Opened ${match.label} (${match.packageName})", method = "openAppByName")
+        } else {
+            res
+        }
+    }
+
+    fun scrollToText(
+        query: String,
+        direction: String = "down",
+        maxScrolls: Int = 12,
+        tapWhenFound: Boolean = false,
+        exact: Boolean = false
+    ): ArtemisActionOutcome {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return ArtemisActionOutcome(false, "Search text is empty")
+        val limit = maxScrolls.coerceIn(1, 30)
+        var prevSignature = ""
+
+        for (step in 0..limit) {
+            if (OverlayControlBus.state.value.isPausedByUser) {
+                return ArtemisActionOutcome(
+                    ok = false,
+                    message = "Paused — user took over control during scrollToText.",
+                    method = "paused_gate"
+                )
+            }
+            val snap = captureUiTree()
+            val match = snap.nodes.firstOrNull { node ->
+                val t = node.text?.trim().orEmpty()
+                val d = node.contentDesc?.trim().orEmpty()
+                if (exact) {
+                    t.equals(trimmed, ignoreCase = true) || d.equals(trimmed, ignoreCase = true)
+                } else {
+                    t.contains(trimmed, ignoreCase = true) || d.contains(trimmed, ignoreCase = true)
+                }
+            }
+            if (match != null) {
+                val foundLabel = match.text ?: match.contentDesc ?: trimmed
+                if (tapWhenFound) {
+                    val tapRes = tapElement(match.index, waitSettleMs = 450L)
+                    return ArtemisActionOutcome(
+                        ok = tapRes.ok,
+                        message = if (tapRes.ok) {
+                            "Found and tapped \"$foundLabel\" (#${match.index}) after $step scroll${if (step == 1) "" else "s"}"
+                        } else {
+                            "Found \"$foundLabel\" (#${match.index}), but tap failed: ${tapRes.message}"
+                        },
+                        method = "scrollToText+tap"
+                    )
+                } else {
+                    OverlayControlBus.setAnnotations(
+                        listOf(
+                            ScreenAnnotation(
+                                kind = AnnotationKind.BOX,
+                                bounds = match.bounds,
+                                label = foundLabel.take(24),
+                                durationMs = 3500L
+                            )
+                        ),
+                        clearPrevious = true
+                    )
+                    return ArtemisActionOutcome(
+                        ok = true,
+                        message = "Found \"$foundLabel\" at element #${match.index} after $step scroll${if (step == 1) "" else "s"}",
+                        method = "scrollToText"
+                    )
+                }
+            }
+
+            val sig = computeUiTreeSignature(snap.nodes)
+            if (step > 0 && sig == prevSignature) {
+                return ArtemisActionOutcome(
+                    ok = false,
+                    message = "Reached end of list after $step scroll${if (step == 1) "" else "s"}; \"$trimmed\" not found.",
+                    method = "scrollToText"
+                )
+            }
+            prevSignature = sig
+
+            if (step < limit) {
+                OverlayControlBus.updateStep(
+                    phase = OverlayHudPhase.ACTING,
+                    caption = "Finding \"${trimmed.take(18)}\" (${step + 1}/$limit)…",
+                    recordHistory = false,
+                    autoShowIfEnabled = true
+                )
+                scroll(direction, waitSettleMs = 380L)
+            }
+        }
+
+        return ArtemisActionOutcome(
+            ok = false,
+            message = "Scrolled $limit times; \"$trimmed\" not found.",
+            method = "scrollToText"
+        )
+    }
+
     fun waitForUiSettle(timeoutMs: Long = 1500L, quietWindowMs: Long = 250L) {
         val deadline = System.currentTimeMillis() + timeoutMs.coerceIn(100L, 10_000L)
         while (System.currentTimeMillis() < deadline) {
