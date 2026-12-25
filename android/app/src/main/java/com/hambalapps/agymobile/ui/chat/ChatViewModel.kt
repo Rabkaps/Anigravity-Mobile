@@ -22,12 +22,14 @@ import com.hambalapps.agymobile.data.acp.HealthResponse
 import com.hambalapps.agymobile.data.acp.PtyWebSocketClient
 import com.hambalapps.agymobile.data.engine.AgentForegroundService
 import com.hambalapps.agymobile.data.engine.ArtemisAccessibilityService
+import com.hambalapps.agymobile.data.engine.FastOverlayCommand
 import com.hambalapps.agymobile.data.engine.LocalAcpClient
 import com.hambalapps.agymobile.data.engine.OverlayControlBus
 import com.hambalapps.agymobile.data.engine.OverlayHudPhase
 import com.hambalapps.agymobile.data.engine.OverlayUserCommand
 import com.hambalapps.agymobile.data.engine.PluginHooksReviewRequiredException
 import com.hambalapps.agymobile.data.engine.PluginMarketplaceManager
+import com.hambalapps.agymobile.data.engine.matchFastOverlayCommand
 import com.hambalapps.agymobile.data.engine.QuotaClient
 import com.hambalapps.agymobile.data.engine.ShizukuBridge
 import com.hambalapps.agymobile.data.engine.StandaloneEngineManager
@@ -177,8 +179,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            var wasEnabled = ArtemisAccessibilityService.isConnected.value
             ArtemisAccessibilityService.isConnected.collect { enabled ->
                 _uiState.update { it.copy(artemisAccessibilityEnabled = enabled) }
+                if (enabled && !wasEnabled &&
+                    isStandaloneActive() &&
+                    _uiState.value.connectionState == BridgeConnectionState.CONNECTED &&
+                    !_uiState.value.isStreaming &&
+                    _uiState.value.messages.isEmpty()
+                ) {
+                    runCatching { createNewSession() }
+                }
+                wasEnabled = enabled
             }
         }
         viewModelScope.launch {
@@ -202,11 +214,42 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         OverlayControlBus.updateStep(OverlayHudPhase.IDLE, "Stopped", recordHistory = true)
                     }
                     is OverlayUserCommand.SubmitPrompt -> {
+                        val fastCmd = matchFastOverlayCommand(cmd.text)
+                        val svc = ArtemisAccessibilityService.instance
+                        if (fastCmd != null && svc != null) {
+                            viewModelScope.launch(Dispatchers.IO) {
+                                when (fastCmd) {
+                                    is FastOverlayCommand.GlobalAction -> {
+                                        val res = svc.globalAction(fastCmd.name, waitSettleMs = 250L)
+                                        OverlayControlBus.updateStep(
+                                            phase = if (res.ok) OverlayHudPhase.IDLE else OverlayHudPhase.ERROR,
+                                            caption = if (res.ok) fastCmd.label else res.message.take(36),
+                                            recordHistory = true
+                                        )
+                                    }
+                                    is FastOverlayCommand.Scroll -> {
+                                        val res = svc.scroll(fastCmd.direction, waitSettleMs = 300L)
+                                        OverlayControlBus.updateStep(
+                                            phase = if (res.ok) OverlayHudPhase.IDLE else OverlayHudPhase.ERROR,
+                                            caption = if (res.ok) fastCmd.label else res.message.take(36),
+                                            recordHistory = true
+                                        )
+                                    }
+                                    FastOverlayCommand.ClearAnnotations -> {
+                                        OverlayControlBus.clearAnnotations()
+                                        OverlayControlBus.updateStep(OverlayHudPhase.IDLE, "Cleared drawings", recordHistory = true)
+                                    }
+                                    FastOverlayCommand.Pause -> OverlayControlBus.setPaused(true)
+                                    FastOverlayCommand.Resume -> OverlayControlBus.setPaused(false)
+                                }
+                            }
+                            return@collect
+                        }
                         val fgApp = OverlayControlBus.state.value.foregroundApp
                             .substringAfterLast('.')
                             .ifBlank { "current app" }
                         val prompt = if (cmd.includeScreenHint && !isAppInForeground) {
-                            "[Sent from Floating HUD over $fgApp. Use android_observe to inspect the current screen and android_annotate or actions as needed.]\n${cmd.text}"
+                            "[Floating HUD over $fgApp] Be fast and concise. For direct actions (Home/Back/Recents/Scroll/Launch App), call the action tool immediately without android_observe. Only call android_observe when you need to inspect or locate something on screen.\n${cmd.text}"
                         } else {
                             cmd.text
                         }

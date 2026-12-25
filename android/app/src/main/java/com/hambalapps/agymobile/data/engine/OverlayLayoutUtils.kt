@@ -119,3 +119,78 @@ fun stripMarkdownForSpeech(raw: String, maxChars: Int = 280): String {
     val lastSpace = cut.lastIndexOf(' ')
     return (if (lastSpace > maxChars / 2) cut.take(lastSpace) else cut).trimEnd('.', ',', ';') + "…"
 }
+
+sealed interface FastOverlayCommand {
+    data class GlobalAction(val name: String, val label: String) : FastOverlayCommand
+    data class Scroll(val direction: String, val label: String) : FastOverlayCommand
+    data object ClearAnnotations : FastOverlayCommand
+    data object Pause : FastOverlayCommand
+    data object Resume : FastOverlayCommand
+}
+
+/**
+ * Matches standalone single-intent navigation/control commands spoken or typed from the
+ * Floating HUD so they execute immediately (<50ms) without an LLM round-trip.
+ * Multi-step commands (e.g. "go home and open YouTube") return null and go to `agy`.
+ */
+fun matchFastOverlayCommand(rawText: String): FastOverlayCommand? {
+    var normalized = rawText
+        .lowercase()
+        .trim()
+        .trim('.', ',', '!', '?')
+        .replace(Regex("\\s+"), " ")
+    if (normalized.isEmpty()) return null
+
+    val prefixes = listOf(
+        "hey antigravity ",
+        "hey agy ",
+        "antigravity ",
+        "agy ",
+        "could you please ",
+        "can you please ",
+        "could you ",
+        "can you ",
+        "please "
+    )
+    for (p in prefixes) {
+        if (normalized.startsWith(p)) {
+            normalized = normalized.removePrefix(p).trim()
+            break
+        }
+    }
+    val suffixes = listOf(" please", " now")
+    for (s in suffixes) {
+        if (normalized.endsWith(s)) {
+            normalized = normalized.removeSuffix(s).trim()
+            break
+        }
+    }
+
+    return when (normalized) {
+        "home", "go home", "home screen", "go to home", "go to home screen", "take me home", "press home" ->
+            FastOverlayCommand.GlobalAction("home", "Home")
+        "back", "go back", "navigate back", "press back" ->
+            FastOverlayCommand.GlobalAction("back", "Back")
+        "recents", "recent apps", "open recents", "app switcher", "overview" ->
+            FastOverlayCommand.GlobalAction("recents", "Recents")
+        "notifications", "open notifications", "pull down notifications", "show notifications" ->
+            FastOverlayCommand.GlobalAction("notifications", "Notifications")
+        "quick settings", "open quick settings" ->
+            FastOverlayCommand.GlobalAction("quick_settings", "Quick Settings")
+        "scroll down", "swipe down" ->
+            FastOverlayCommand.Scroll("down", "Scrolled down")
+        "scroll up", "swipe up" ->
+            FastOverlayCommand.Scroll("up", "Scrolled up")
+        "scroll left" ->
+            FastOverlayCommand.Scroll("left", "Scrolled left")
+        "scroll right" ->
+            FastOverlayCommand.Scroll("right", "Scrolled right")
+        "clear drawings", "clear annotations", "clear screen", "clear highlights", "clear overlay" ->
+            FastOverlayCommand.ClearAnnotations
+        "pause", "take over", "stop controlling" ->
+            FastOverlayCommand.Pause
+        "resume", "continue controlling" ->
+            FastOverlayCommand.Resume
+        else -> null
+    }
+}

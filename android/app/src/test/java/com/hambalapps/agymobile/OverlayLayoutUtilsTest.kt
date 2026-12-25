@@ -1,8 +1,10 @@
 package com.hambalapps.agymobile
 
+import com.hambalapps.agymobile.data.engine.FastOverlayCommand
 import com.hambalapps.agymobile.data.engine.clampCalloutPosition
 import com.hambalapps.agymobile.data.engine.computeArrowStart
 import com.hambalapps.agymobile.data.engine.isAnnotationExpired
+import com.hambalapps.agymobile.data.engine.matchFastOverlayCommand
 import com.hambalapps.agymobile.data.engine.parseHexColorArgb
 import com.hambalapps.agymobile.data.engine.snapOrbToHorizontalEdge
 import com.hambalapps.agymobile.data.engine.stripMarkdownForSpeech
@@ -89,5 +91,31 @@ class OverlayLayoutUtilsTest {
         assertFalse(spoken.contains("`"))
         assertTrue(spoken.contains("Wi-Fi"))
         assertTrue(spoken.contains("code block omitted"))
+    }
+
+    @Test
+    fun matchFastOverlayCommand_matchesSimpleSingleIntentsAndSkipsMultiStep() {
+        assertEquals(
+            FastOverlayCommand.GlobalAction("home", "Home"),
+            matchFastOverlayCommand("Go to home screen.")
+        )
+        assertEquals(
+            FastOverlayCommand.GlobalAction("back", "Back"),
+            matchFastOverlayCommand("please go back")
+        )
+        assertEquals(
+            FastOverlayCommand.Scroll("down", "Scrolled down"),
+            matchFastOverlayCommand("scroll down")
+        )
+        assertEquals(
+            FastOverlayCommand.ClearAnnotations,
+            matchFastOverlayCommand("clear drawings!")
+        )
+        assertEquals(
+            FastOverlayCommand.Pause,
+            matchFastOverlayCommand("take over")
+        )
+        assertNull(matchFastOverlayCommand("go to home screen and open YouTube"))
+        assertNull(matchFastOverlayCommand("scroll down to find battery"))
     }
 }

@@ -453,6 +453,7 @@ class StandaloneEngineManager(
     private val agyVersionFile: File = File(engineDir, "agy.version")
     private val toolchainMarker: File = File(engineDir, "toolchain.ok")
     private val installedPkgsFile: File = File(usrDir, ".installed-pkgs")
+    private val bridgeVersionMarker: File = File(bridgeDir, ".bridge-version")
 
     private val bridgeToken: String by lazy {
         ByteArray(32).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
@@ -505,8 +506,10 @@ class StandaloneEngineManager(
     fun isToolchainInstalled(): Boolean =
         toolchainMarker.exists() && bashBin.exists() && nodeBin.exists() && gitBin.exists()
 
-    fun isNodeMcpReady(): Boolean =
-        nodeBin.exists() && mcpScript.exists() && File(bridgeDir, "node_modules").exists()
+    fun isNodeMcpReady(): Boolean {
+        ensureBundledBridgeAssetsCurrent()
+        return nodeBin.exists() && mcpScript.exists() && File(bridgeDir, "node_modules").exists()
+    }
 
     fun installedAgyVersion(): String? =
         if (agyVersionFile.exists()) agyVersionFile.readText().trim().ifBlank { null } else null
@@ -752,6 +755,7 @@ class StandaloneEngineManager(
             env["no_proxy"] = "127.0.0.1,localhost,::1"
         }
         if (!shimsInitialized || !File(usrDir, "bin/agy-pkg").exists() || !File(usrDir, "bin/xdg-open").exists()) {
+            ensureBundledBridgeAssetsCurrent()
             if (shizukuPort > 0) ensureRishShim()
             ensureBrowserShims()
             ensureClipboardShims()
@@ -1595,7 +1599,7 @@ exit 127
             appendLine("- **Privilege backend:** $privDesc")
             val artemisReady = ArtemisAccessibilityService.isConnected.value
             if (artemisReady) {
-                appendLine("- **ARTEMIS Accessibility Engine (READY, Rootless):** `android-control-mcp` is connected to the native AccessibilityService. Prefer `android_observe` (Set-of-Mark screenshot + indexed UI nodes in one call) and semantic actions (`android_tap_element`, `android_tap_text`, `android_tap_id`, `android_type`, `android_scroll`) before falling back to raw coordinates or shell `uiautomator`.")
+                appendLine("- **ARTEMIS Accessibility Engine (READY, Rootless):** `android-control-mcp` is connected to the native AccessibilityService. Prefer semantic actions (`android_tap_element`, `android_tap_text`, `android_tap_id`, `android_type`, `android_scroll`) before falling back to raw coordinates or shell `uiautomator`. For direct commands (Home, Back, Recents, Scroll, Launch App), call the action tool immediately without calling `android_observe` first. Only call `android_observe` when you actually need to inspect or locate an element on screen.")
                 appendLine("- **Screen Annotations & Floating HUD:** Use `android_annotate` (`box`, `arrow`, `callout`, `pulse`) to highlight elements or guide the user visually on screen, and `android_clear_annotations` to remove drawings. If an action returns `{ paused: true }`, the user tapped **Pause / Take Over** on the Floating HUD — stop acting and wait for instructions.")
             } else {
                 appendLine("- **ARTEMIS Accessibility Engine:** Not enabled yet. The user can enable **Antigravity ARTEMIS Control** in Android Accessibility Settings (Customizations → MCP & CLI) for rootless UI control and Set-of-Mark screenshots.")
@@ -1666,9 +1670,24 @@ exit 127
         }.getOrDefault(false)
     }
 
+    fun ensureBundledBridgeAssetsCurrent() {
+        val expected = "${BuildConfig.VERSION_CODE}:${BuildConfig.VERSION_NAME}"
+        val current = runCatching {
+            if (bridgeVersionMarker.exists()) bridgeVersionMarker.readText(Charsets.UTF_8).trim() else ""
+        }.getOrDefault("")
+        val artemisClientJs = File(bridgeDir, "dist/mcp/artemis-client.js")
+        if (current != expected || !mcpScript.exists() || !artemisClientJs.exists()) {
+            runCatching { extractBundledBridgeAssets() }
+        }
+    }
+
     fun extractBundledBridgeAssets() {
         ensureBaseDirs()
         copyAssetDir("bridge", bridgeDir)
+        runCatching {
+            bridgeVersionMarker.parentFile?.mkdirs()
+            bridgeVersionMarker.writeText("${BuildConfig.VERSION_CODE}:${BuildConfig.VERSION_NAME}\n", Charsets.UTF_8)
+        }
     }
 
     private fun copyAssetDir(assetPath: String, targetDir: File) {
