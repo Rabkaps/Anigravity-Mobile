@@ -86,6 +86,8 @@ fun AgentsAndMcpSheet(
     onUpdateCliSettingBoolean: (key: String, enabled: Boolean) -> Unit = { _, _ -> },
     onInstallToolchain: () -> Unit = {},
     artemisAccessibilityEnabled: Boolean = false,
+    artemisMcpConnected: Boolean = false,
+    artemisMcpToolCalls: Int = 0,
     onOpenAccessibilitySettings: () -> Unit = {},
     onOpenAppInfoSettings: () -> Unit = {},
     onOpenFloatingHudSheet: () -> Unit = {},
@@ -621,6 +623,15 @@ fun AgentsAndMcpSheet(
                                     }
                                 )
                                 Text(
+                                    text = when {
+                                        artemisMcpConnected -> "Native HTTP MCP: Connected ($artemisMcpToolCalls tool calls)"
+                                        artemisAccessibilityEnabled -> "Native HTTP MCP: Registered (waiting for first tool call)"
+                                        else -> "Native HTTP MCP: Ready once Accessibility is enabled"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (artemisMcpConnected) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
                                     text = if (artemisAccessibilityEnabled) {
                                         "In-process UI tree traversal, Set-of-Mark screenshots (Android 11+), semantic tapping, Unicode typing, and subtle tap ripple feedback are active without root or Shizuku."
                                     } else {
@@ -685,7 +696,7 @@ fun AgentsAndMcpSheet(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (isStandalone && !standaloneToolchainInstalled) {
+                            if (isStandalone && !standaloneToolchainInstalled && !artemisAccessibilityEnabled) {
                                 FilledTonalButton(
                                     onClick = {
                                         onDismiss()
@@ -694,7 +705,7 @@ fun AgentsAndMcpSheet(
                                     shape = M3ExpressiveShape.Full,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Install Git & Node/NPM to Enable android-control-mcp")
+                                    Text("Install Git & Node/NPM (Optional for shell tools)")
                                 }
                             }
                         }

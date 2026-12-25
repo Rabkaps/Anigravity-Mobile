@@ -776,6 +776,8 @@ fun ChatScreen(
             onUpdateCliSettingBoolean = viewModel::updateCliSettingBoolean,
             onInstallToolchain = viewModel::installStandaloneToolchain,
             artemisAccessibilityEnabled = state.artemisAccessibilityEnabled,
+            artemisMcpConnected = state.artemisMcpConnected,
+            artemisMcpToolCalls = state.artemisMcpToolCalls,
             onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
             onOpenAppInfoSettings = viewModel::openAppInfoSettings,
             onOpenFloatingHudSheet = { viewModel.openSheet(ActiveSheet.OVERLAY_HUD) },
@@ -830,6 +832,8 @@ fun ChatScreen(
         )
         ActiveSheet.OVERLAY_HUD -> OverlayControlSheet(
             accessibilityEnabled = state.artemisAccessibilityEnabled,
+            mcpConnected = state.artemisMcpConnected,
+            mcpToolCalls = state.artemisMcpToolCalls,
             hudVisible = state.overlayHudVisible,
             pausedByUser = state.overlayPausedByUser,
             hudCaption = state.overlayHudCaption,

@@ -8,13 +8,15 @@ import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 
 /**
- * Localhost-only HTTP bridge (`127.0.0.1`) exposing [ArtemisAccessibilityService] to
- * `android-control-mcp.js`, protected by a per-process 32-byte `X-Agy-Token`.
+ * Localhost-only HTTP & native MCP Streamable HTTP bridge (`127.0.0.1`) exposing
+ * [ArtemisAccessibilityService] directly to `agy` (`POST /mcp`) and legacy REST clients,
+ * protected by a per-process 32-byte `X-Agy-Token`.
  */
 object ArtemisBridgeServer {
     @Volatile
@@ -68,17 +70,34 @@ object ArtemisBridgeServer {
         return method to path
     }
 
+    private fun extractQueryToken(rawTarget: String): String {
+        val qIdx = rawTarget.indexOf('?')
+        if (qIdx < 0) return ""
+        val query = rawTarget.substring(qIdx + 1)
+        for (pair in query.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq <= 0) continue
+            val k = pair.substring(0, eq)
+            if (k == "token") {
+                return runCatching { URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrDefault("")
+            }
+        }
+        return ""
+    }
+
     private fun handleClient(socket: Socket) {
         socket.use { sock ->
-            sock.soTimeout = 15_000
+            sock.soTimeout = 35_000
             val inp = BufferedInputStream(sock.getInputStream())
             val headerBytes = readHttpHeaderBytes(inp) ?: return
             val headerText = String(headerBytes, Charsets.US_ASCII)
             val lines = headerText.split("\r\n")
             val requestLine = lines.firstOrNull() ?: return
+            val rawTarget = requestLine.trim().split(" ").getOrNull(1).orEmpty()
             val (method, path) = parseHttpRequestLine(requestLine)
 
-            var contentLength = 0
+            var contentLength = -1
+            var isChunked = false
             var providedToken = ""
             for (line in lines.drop(1)) {
                 val colon = line.indexOf(':')
@@ -87,7 +106,12 @@ object ArtemisBridgeServer {
                 val value = line.substring(colon + 1).trim()
                 when {
                     key.equals("Content-Length", ignoreCase = true) -> {
-                        contentLength = value.toIntOrNull() ?: 0
+                        contentLength = value.toIntOrNull() ?: -1
+                    }
+                    key.equals("Transfer-Encoding", ignoreCase = true) -> {
+                        if (value.contains("chunked", ignoreCase = true)) {
+                            isChunked = true
+                        }
                     }
                     key.equals("X-Agy-Token", ignoreCase = true) -> {
                         providedToken = value
@@ -95,26 +119,64 @@ object ArtemisBridgeServer {
                 }
             }
 
+            if (providedToken.isEmpty()) {
+                providedToken = extractQueryToken(rawTarget)
+            }
+
             if (!isValidToken(providedToken, localToken)) {
                 sendJson(sock, 403, "Forbidden", JSONObject().put("ok", false).put("error", "Forbidden"))
                 return
             }
 
-            val bodyBytes = readExactBytes(inp, contentLength.coerceIn(0, 2 * 1024 * 1024))
+            val bodyBytes = when {
+                isChunked -> readChunkedBody(inp, maxBytes = 2 * 1024 * 1024)
+                contentLength > 0 -> readExactBytes(inp, contentLength.coerceAtMost(2 * 1024 * 1024))
+                else -> ByteArray(0)
+            }
             val bodyText = String(bodyBytes, Charsets.UTF_8)
 
             when {
+                path == "/mcp" && method == "POST" -> {
+                    val reply = ArtemisMcpHandler.handleJsonRpc(bodyText)
+                    sendRaw(
+                        sock = sock,
+                        code = reply.statusCode,
+                        reason = reply.reason,
+                        contentType = if (reply.body.isEmpty()) null else "application/json; charset=utf-8",
+                        body = reply.body.toByteArray(Charsets.UTF_8),
+                        extraHeaders = reply.sessionId?.let { mapOf("Mcp-Session-Id" to it) }.orEmpty()
+                    )
+                }
+
+                path == "/mcp" && method == "GET" -> {
+                    sendRaw(
+                        sock = sock,
+                        code = 405,
+                        reason = "Method Not Allowed",
+                        contentType = "application/json; charset=utf-8",
+                        body = "{\"error\":\"Use POST for MCP Streamable HTTP\"}".toByteArray(Charsets.UTF_8),
+                        extraHeaders = mapOf("Allow" to "POST, DELETE")
+                    )
+                }
+
+                path == "/mcp" && method == "DELETE" -> {
+                    sendJson(sock, 200, "OK", JSONObject().put("ok", true))
+                }
+
                 method == "GET" && path == "/status" -> {
                     val svc = ArtemisAccessibilityService.instance
+                    val hudState = OverlayControlBus.state.value
+                    val mcpTel = ArtemisMcpHandler.telemetry.value
                     val payload = JSONObject().apply {
                         put("connected", svc != null)
                         put("apiLevel", Build.VERSION.SDK_INT)
                         put("canTakeScreenshot", Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                         put("foregroundPackage", ArtemisAccessibilityService.foregroundPackage)
                         put("lastUiChangeMs", ArtemisAccessibilityService.lastUiChangeMs)
-                        val hudState = OverlayControlBus.state.value
                         put("hudVisible", hudState.visible)
                         put("pausedByUser", hudState.isPausedByUser)
+                        put("mcpConnected", mcpTel.connected)
+                        put("mcpToolCallCount", mcpTel.toolCallCount)
                     }
                     sendJson(sock, 200, "OK", payload)
                 }
@@ -196,32 +258,12 @@ object ArtemisBridgeServer {
                         sendJson(sock, 400, "Bad Request", JSONObject().put("ok", false).put("error", "Invalid JSON body"))
                         return
                     }
-                    val outcome = dispatchAction(svc, req)
-                    val payload = JSONObject().apply {
-                        put("ok", outcome.ok)
-                        put("message", outcome.message)
-                        outcome.method?.let { put("method", it) }
-                        if (OverlayControlBus.state.value.isPausedByUser && outcome.method == "paused_gate") {
-                            put("paused", true)
-                        }
-                        if (outcome.ok && req.optBoolean("returnState", true)) {
-                            val postSnap = svc.captureUiTree()
-                            put("foregroundPackage", postSnap.foregroundPackage)
-                            put("nodeCount", postSnap.nodes.size)
-                            put(
-                                "screenSummary",
-                                formatCompactUiTreeForPrompt(
-                                    postSnap.foregroundPackage,
-                                    postSnap.nodes,
-                                    maxNodes = 60
-                                )
-                            )
-                        }
-                    }
+                    val payload = executeActionJson(svc, req)
+                    val isOkOrPaused = payload.optBoolean("ok", false) || payload.optBoolean("paused", false)
                     sendJson(
                         sock,
-                        if (outcome.ok || outcome.method == "paused_gate") 200 else 400,
-                        if (outcome.ok || outcome.method == "paused_gate") "OK" else "Bad Request",
+                        if (isOkOrPaused) 200 else 400,
+                        if (isOkOrPaused) "OK" else "Bad Request",
                         payload
                     )
                 }
@@ -242,44 +284,7 @@ object ArtemisBridgeServer {
                         sendJson(sock, 400, "Bad Request", JSONObject().put("ok", false).put("error", "Invalid JSON body"))
                         return
                     }
-                    val clearPrevious = req.optBoolean("clearPrevious", true)
-                    val arr = req.optJSONArray("annotations") ?: JSONArray()
-                    val specs = ArrayList<RawAnnotationSpec>(arr.length())
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val boundsObj = obj.optJSONObject("bounds")
-                        val bounds = boundsObj?.let {
-                            ArtemisBounds(
-                                left = it.optInt("left"),
-                                top = it.optInt("top"),
-                                right = it.optInt("right"),
-                                bottom = it.optInt("bottom")
-                            )
-                        }
-                        specs.add(
-                            RawAnnotationSpec(
-                                type = obj.optString("type", "box"),
-                                elementIndex = if (obj.has("elementIndex") && !obj.isNull("elementIndex")) obj.optInt("elementIndex") else null,
-                                bounds = bounds,
-                                x = if (obj.has("x") && !obj.isNull("x")) obj.optDouble("x").toFloat() else null,
-                                y = if (obj.has("y") && !obj.isNull("y")) obj.optDouble("y").toFloat() else null,
-                                fromX = if (obj.has("fromX") && !obj.isNull("fromX")) obj.optDouble("fromX").toFloat() else null,
-                                fromY = if (obj.has("fromY") && !obj.isNull("fromY")) obj.optDouble("fromY").toFloat() else null,
-                                label = obj.optString("label").takeIf { it.isNotBlank() },
-                                color = obj.optString("color").takeIf { it.isNotBlank() },
-                                durationMs = obj.optLong("durationMs", 6000L)
-                            )
-                        )
-                    }
-                    val count = svc.resolveAndSetAnnotations(specs, clearPrevious = clearPrevious)
-                    val firstLabel = specs.firstOrNull { !it.label.isNullOrBlank() }?.label
-                    OverlayControlBus.updateStep(
-                        phase = OverlayHudPhase.ACTING,
-                        caption = firstLabel?.take(36) ?: "Highlighted $count item${if (count == 1) "" else "s"}",
-                        recordHistory = true,
-                        autoShowIfEnabled = true
-                    )
-                    sendJson(sock, 200, "OK", JSONObject().put("ok", true).put("count", count))
+                    sendJson(sock, 200, "OK", executeAnnotateJson(svc, req))
                 }
 
                 method == "POST" && path == "/annotate/clear" -> {
@@ -293,35 +298,7 @@ object ArtemisBridgeServer {
                     } else {
                         JSONObject()
                     }
-                    if (req.has("visible") && !req.isNull("visible")) {
-                        if (req.optBoolean("visible")) {
-                            OverlayControlBus.showHud(req.optString("caption").takeIf { it.isNotBlank() })
-                        } else {
-                            OverlayControlBus.hideHud()
-                        }
-                    }
-                    val caption = req.optString("caption").takeIf { it.isNotBlank() }
-                    val phaseStr = req.optString("phase").trim().uppercase()
-                    val phase = runCatching { OverlayHudPhase.valueOf(phaseStr) }.getOrNull()
-                    if (caption != null) {
-                        OverlayControlBus.updateStep(
-                            phase = phase ?: OverlayControlBus.state.value.phase,
-                            caption = caption,
-                            recordHistory = true,
-                            autoShowIfEnabled = false
-                        )
-                    }
-                    val hudState = OverlayControlBus.state.value
-                    sendJson(
-                        sock,
-                        200,
-                        "OK",
-                        JSONObject()
-                            .put("ok", true)
-                            .put("visible", hudState.visible)
-                            .put("pausedByUser", hudState.isPausedByUser)
-                            .put("caption", hudState.caption)
-                    )
+                    sendJson(sock, 200, "OK", executeHudJson(req))
                 }
 
                 else -> {
@@ -329,6 +306,99 @@ object ArtemisBridgeServer {
                 }
             }
         }
+    }
+
+    internal fun executeActionJson(svc: ArtemisAccessibilityService, req: JSONObject): JSONObject {
+        val outcome = dispatchAction(svc, req)
+        return JSONObject().apply {
+            put("ok", outcome.ok)
+            put("message", outcome.message)
+            outcome.method?.let { put("method", it) }
+            if (OverlayControlBus.state.value.isPausedByUser && outcome.method == "paused_gate") {
+                put("paused", true)
+            }
+            if (outcome.ok && req.optBoolean("returnState", true)) {
+                val postSnap = svc.captureUiTree()
+                put("foregroundPackage", postSnap.foregroundPackage)
+                put("nodeCount", postSnap.nodes.size)
+                put(
+                    "screenSummary",
+                    formatCompactUiTreeForPrompt(
+                        postSnap.foregroundPackage,
+                        postSnap.nodes,
+                        maxNodes = 60
+                    )
+                )
+            }
+        }
+    }
+
+    internal fun executeAnnotateJson(svc: ArtemisAccessibilityService, req: JSONObject): JSONObject {
+        val clearPrevious = req.optBoolean("clearPrevious", true)
+        val arr = req.optJSONArray("annotations") ?: JSONArray()
+        val specs = ArrayList<RawAnnotationSpec>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val boundsObj = obj.optJSONObject("bounds")
+            val bounds = boundsObj?.let {
+                ArtemisBounds(
+                    left = it.optInt("left"),
+                    top = it.optInt("top"),
+                    right = it.optInt("right"),
+                    bottom = it.optInt("bottom")
+                )
+            }
+            specs.add(
+                RawAnnotationSpec(
+                    type = obj.optString("type", "box"),
+                    elementIndex = if (obj.has("elementIndex") && !obj.isNull("elementIndex")) obj.optInt("elementIndex") else null,
+                    bounds = bounds,
+                    x = if (obj.has("x") && !obj.isNull("x")) obj.optDouble("x").toFloat() else null,
+                    y = if (obj.has("y") && !obj.isNull("y")) obj.optDouble("y").toFloat() else null,
+                    fromX = if (obj.has("fromX") && !obj.isNull("fromX")) obj.optDouble("fromX").toFloat() else null,
+                    fromY = if (obj.has("fromY") && !obj.isNull("fromY")) obj.optDouble("fromY").toFloat() else null,
+                    label = obj.optString("label").takeIf { it.isNotBlank() },
+                    color = obj.optString("color").takeIf { it.isNotBlank() },
+                    durationMs = obj.optLong("durationMs", 6000L)
+                )
+            )
+        }
+        val count = svc.resolveAndSetAnnotations(specs, clearPrevious = clearPrevious)
+        val firstLabel = specs.firstOrNull { !it.label.isNullOrBlank() }?.label
+        OverlayControlBus.updateStep(
+            phase = OverlayHudPhase.ACTING,
+            caption = firstLabel?.take(36) ?: "Highlighted $count item${if (count == 1) "" else "s"}",
+            recordHistory = true,
+            autoShowIfEnabled = true
+        )
+        return JSONObject().put("ok", true).put("count", count)
+    }
+
+    internal fun executeHudJson(req: JSONObject): JSONObject {
+        if (req.has("visible") && !req.isNull("visible")) {
+            if (req.optBoolean("visible")) {
+                OverlayControlBus.showHud(req.optString("caption").takeIf { it.isNotBlank() })
+            } else {
+                OverlayControlBus.hideHud()
+            }
+        }
+        val caption = req.optString("caption").takeIf { it.isNotBlank() }
+        val phaseStr = req.optString("phase").trim().uppercase()
+        val phase = runCatching { OverlayHudPhase.valueOf(phaseStr) }.getOrNull()
+        if (caption != null) {
+            OverlayControlBus.updateStep(
+                phase = phase ?: OverlayControlBus.state.value.phase,
+                caption = caption,
+                recordHistory = true,
+                autoShowIfEnabled = false
+            )
+        }
+        val hudState = OverlayControlBus.state.value
+        return JSONObject()
+            .put("ok", true)
+            .put("visible", hudState.visible)
+            .put("pausedByUser", hudState.isPausedByUser)
+            .put("caption", hudState.caption)
     }
 
     private fun dispatchAction(svc: ArtemisAccessibilityService, req: JSONObject): ArtemisActionOutcome {
@@ -431,10 +501,37 @@ object ArtemisBridgeServer {
     }
 
     private fun sendJson(sock: Socket, code: Int, reason: String, body: JSONObject) {
-        val bytes = body.toString().toByteArray(Charsets.UTF_8)
-        val header = "HTTP/1.1 $code $reason\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
-        sock.getOutputStream().write(header.toByteArray(Charsets.US_ASCII))
-        sock.getOutputStream().write(bytes)
+        sendRaw(
+            sock = sock,
+            code = code,
+            reason = reason,
+            contentType = "application/json; charset=utf-8",
+            body = body.toString().toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    private fun sendRaw(
+        sock: Socket,
+        code: Int,
+        reason: String,
+        contentType: String?,
+        body: ByteArray,
+        extraHeaders: Map<String, String> = emptyMap()
+    ) {
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
+        if (contentType != null) {
+            sb.append("Content-Type: ").append(contentType).append("\r\n")
+        }
+        extraHeaders.forEach { (k, v) ->
+            sb.append(k).append(": ").append(v).append("\r\n")
+        }
+        sb.append("Content-Length: ").append(body.size).append("\r\n")
+        sb.append("Connection: close\r\n\r\n")
+        sock.getOutputStream().write(sb.toString().toByteArray(Charsets.US_ASCII))
+        if (body.isNotEmpty()) {
+            sock.getOutputStream().write(body)
+        }
         sock.getOutputStream().flush()
     }
 
@@ -466,5 +563,42 @@ object ArtemisBridgeServer {
             off += n
         }
         return if (off == length) buf else buf.copyOf(off)
+    }
+
+    private fun readChunkedBody(inp: BufferedInputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        while (out.size() < maxBytes) {
+            val sizeLine = readLineCrlf(inp) ?: break
+            val chunkSize = sizeLine.substringBefore(';').trim().toIntOrNull(16) ?: break
+            if (chunkSize <= 0) {
+                // Consume trailing CRLF after 0-length terminator
+                readLineCrlf(inp)
+                break
+            }
+            val safeSize = chunkSize.coerceAtMost(maxBytes - out.size())
+            val chunk = readExactBytes(inp, safeSize)
+            out.write(chunk)
+            // Skip remaining chunk bytes if truncated and trailing CRLF
+            if (chunkSize > safeSize) {
+                readExactBytes(inp, chunkSize - safeSize)
+            }
+            readLineCrlf(inp)
+        }
+        return out.toByteArray()
+    }
+
+    private fun readLineCrlf(inp: BufferedInputStream): String? {
+        val sb = StringBuilder()
+        var prev = -1
+        while (sb.length < 4096) {
+            val b = inp.read()
+            if (b == -1) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) {
+                return if (prev == '\r'.code && sb.isNotEmpty()) sb.substring(0, sb.length - 1) else sb.toString()
+            }
+            sb.append(b.toChar())
+            prev = b
+        }
+        return sb.toString()
     }
 }

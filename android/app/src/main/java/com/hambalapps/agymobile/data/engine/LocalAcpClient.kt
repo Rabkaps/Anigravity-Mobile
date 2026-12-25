@@ -305,6 +305,10 @@ class LocalAcpClient(
 
     private fun maybeInjectAndroidMcp(method: String, params: JsonObject): JsonObject {
         if (method !in setOf("session/new", "session/load", "session/resume")) return params
+        // Native Kotlin Streamable HTTP MCP is auto-registered in ~/.gemini/config/mcp_config.json
+        // by StandaloneEngineManager.ensureArtemisMcpConfig(); skip Node stdio injection to avoid
+        // duplicate server names or missing node_modules failures.
+        if (ArtemisBridgeServer.localPort > 0) return params
         if (!engineManager.isNodeMcpReady()) return params
 
         val existing = runCatching { params["mcpServers"]?.jsonArray?.toList() }.getOrNull().orEmpty()

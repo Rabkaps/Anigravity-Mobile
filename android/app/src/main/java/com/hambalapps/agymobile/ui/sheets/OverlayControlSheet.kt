@@ -41,6 +41,8 @@ import com.hambalapps.agymobile.ui.theme.M3ExpressiveShape
 @Composable
 fun OverlayControlSheet(
     accessibilityEnabled: Boolean,
+    mcpConnected: Boolean = false,
+    mcpToolCalls: Int = 0,
     hudVisible: Boolean,
     pausedByUser: Boolean,
     hudCaption: String,
@@ -142,6 +144,10 @@ fun OverlayControlSheet(
                                 else -> "HUD Hidden"
                             },
                             active = hudVisible && !pausedByUser
+                        )
+                        StatusBadgePill(
+                            label = if (mcpConnected) "MCP · $mcpToolCalls" else "MCP Ready",
+                            active = mcpConnected
                         )
                     }
 

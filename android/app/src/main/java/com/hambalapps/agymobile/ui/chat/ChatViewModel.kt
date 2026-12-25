@@ -22,6 +22,7 @@ import com.hambalapps.agymobile.data.acp.HealthResponse
 import com.hambalapps.agymobile.data.acp.PtyWebSocketClient
 import com.hambalapps.agymobile.data.engine.AgentForegroundService
 import com.hambalapps.agymobile.data.engine.ArtemisAccessibilityService
+import com.hambalapps.agymobile.data.engine.ArtemisMcpHandler
 import com.hambalapps.agymobile.data.engine.FastOverlayCommand
 import com.hambalapps.agymobile.data.engine.LocalAcpClient
 import com.hambalapps.agymobile.data.engine.OverlayControlBus
@@ -200,6 +201,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching { createNewSession() }
                 }
                 wasEnabled = enabled
+            }
+        }
+        viewModelScope.launch {
+            ArtemisMcpHandler.telemetry.collect { tel ->
+                _uiState.update {
+                    it.copy(
+                        artemisMcpConnected = tel.connected,
+                        artemisMcpToolCalls = tel.toolCallCount,
+                        artemisMcpLastTool = tel.lastToolName
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -3143,6 +3155,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                             "append",
                                             "You are the fast on-device Android phone-control agent running from the Floating HUD. " +
                                                 "Be ultra fast, concise, and accurate. Act immediately without long reasoning. " +
+                                                "CRITICAL: NEVER call run_command or run su/adb/input/uiautomator/screencap/am start/dumpsys for phone control. ONLY use the android-control MCP tools (android_open_app, android_scroll_to_text, android_ui_tree, android_observe, android_tap_element, android_tap_text, android_type, android_scroll, android_keyevent, android_annotate). " +
                                                 "Every user message includes the live [Screen: ...] UI tree, and every action response already returns the updated screenSummary — do NOT call android_observe unless the tree is empty/sparse or the user explicitly asks about visual/image content. " +
                                                 "Use android_open_app(\"Name\") to launch apps by name, android_scroll_to_text(\"Text\", tapWhenFound=true) to find items in long lists in ONE call, android_tap_element / android_tap_text / android_type for UI interaction, and android_annotate to highlight elements visually. " +
                                                 "If an action returns { paused: true }, stop immediately. Reply in 1 short sentence when done."
