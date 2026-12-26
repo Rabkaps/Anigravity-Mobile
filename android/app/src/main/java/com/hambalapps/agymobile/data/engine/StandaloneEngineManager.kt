@@ -1542,6 +1542,8 @@ exit 127
         }
     }
 
+    fun currentPrivilegeLevel(): String = cachedPrivilegeLevel ?: "unknown"
+
     suspend fun detectPrivilegeLevel(): String = withContext(Dispatchers.IO) {
         val detected = when {
             runQuickCheck(listOf("su", "-c", "id"), "uid=0", timeoutSec = 3L) -> "root"
@@ -1576,42 +1578,25 @@ exit 127
             if (File(usrDir, "bin/rish").exists()) add("rish")
             if (File(usrDir, "bin/agy-pkg").exists()) add("agy-pkg")
         }
-        val privDesc = when (privilegeLevel) {
-            "root" -> "root (`su -c ...`, uid=0)"
-            "shizuku" -> "Shizuku (`rish -c ...`, uid=2000 ADB-level privileges; use `rish -c \"screencap -p ...\"` etc. for privileged Android commands)"
-            "unknown" -> "detected per session (`su -c` if rooted, `rish -c` if Shizuku is granted, otherwise app sandbox)"
-            else -> if (ShizukuBridge.isBinderAlive()) {
-                "unprivileged app sandbox (Shizuku is running but permission is not granted to Agy Mobile yet)"
-            } else {
-                "unprivileged app sandbox (no root or active Shizuku)"
-            }
-        }
-        return buildString {
-            appendLine("## Agy Mobile Standalone Runtime Environment")
-            appendLine("- **Host App:** Agy Mobile v${BuildConfig.VERSION_NAME} built-in Standalone Engine on Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}) — **NOT** Termux (`com.termux`).")
-            appendLine("- **Device:** ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} ($abi)")
-            appendLine("- **Important:** `TERMUX__*` environment variables exist only for the bundled `libtermux-exec` binary loader. Do NOT attempt to access `/data/data/com.termux/...` or assume the Termux app is installed. `GIT_CONFIG_NOSYSTEM=1` and `GIT_ATTR_NOSYSTEM=1` are pre-configured for `git`.")
-            appendLine("- **Package Manager (`agy-pkg` / `pkg`):** Use `agy-pkg search <query>`, `agy-pkg install <pkg...>`, `agy-pkg list`, or `agy-pkg install-android-sdk` to install ARM64 packages directly into `${usrDir.absolutePath}`.")
-            if (hasSdk) {
-                appendLine("- **Android APK Build Toolchain (READY):** `JAVA_HOME=${javaHome?.absolutePath}`, `ANDROID_HOME=${androidSdkDir.absolutePath}`, and native ARM64 `aapt2` (`ORG_GRADLE_PROJECT_android_aapt2FromMavenOverride`) are configured. Local `./gradlew assembleDebug` / `assembleRelease` builds work directly on this device.")
-            } else {
-                appendLine("- **Android APK Build Toolchain:** Not installed yet. You can install JDK 17 + Android SDK + ARM64 `aapt2` anytime via `agy-pkg install-android-sdk` (or use `gh` / GitHub Actions if the user prefers CI).")
-            }
-            appendLine("- **Privilege backend:** $privDesc")
-            val artemisReady = ArtemisAccessibilityService.isConnected.value
-            if (artemisReady) {
-                appendLine("- **ARTEMIS Accessibility MCP (`android-control`, READY — Native Rootless HTTP MCP):** Always use the `android-control` MCP tools (`android_open_app`, `android_scroll_to_text`, `android_ui_tree`, `android_observe`, `android_tap_element`, `android_tap_text`, `android_type`, `android_keyevent`, `android_annotate`) to inspect and control the phone.")
-                appendLine("  - **NEVER** use `run_command` with `su`, `adb`, `input`, `uiautomator`, `screencap`, `am start`, or `dumpsys` to control or inspect the phone UI — those bypass ARTEMIS and the Floating HUD and are forbidden when ARTEMIS is active.")
-                appendLine("  - Use `android_open_app(\"Contacts\")` to open apps by name and `android_scroll_to_text(\"Mr. X\", tapWhenFound=true)` to find items in long lists in ONE call. Prefer `android_ui_tree` (~30ms) over `android_observe` for native apps; every action already returns the updated `screenSummary`.")
-                appendLine("  - Use `android_annotate` (`box`, `arrow`, `callout`, `pulse`) to highlight elements visually and `android_clear_annotations` to remove drawings. If an action returns `{ paused: true }`, stop immediately.")
-            } else {
-                appendLine("- **ARTEMIS Accessibility Engine:** Not enabled yet. The user can enable **Antigravity ARTEMIS Control** in Android Accessibility Settings (Customizations → MCP & CLI) for rootless UI control and Set-of-Mark screenshots.")
-            }
-            appendLine("- **Installed CLI tools in PATH:** ${if (tools.isEmpty()) "agy only" else tools.joinToString(", ")} (prefix: `${usrDir.absolutePath}`)")
-            appendLine("- **Engine HOME:** `${homeDir.absolutePath}` (shared storage: `/storage/emulated/0`)")
-            appendLine("- **Browser & Clipboard bridges:** `BROWSER`, `GH_BROWSER`, `xdg-open`, and `termux-open-url` are natively bridged to open URLs in the user's Android browser (**never** override `BROWSER=true` in interactive auth flows like `gh auth login --web`). `termux-clipboard-set`, `termux-clipboard-get`, `xclip`, `xsel`, and `wl-copy` are natively bridged to the Android clipboard.")
-            appendLine("- **Sandbox note:** `run_command` is for coding/shell/file tasks (not Android UI control); prefix with `su -c` only when genuine root shell access is needed.")
-        }.trim()
+        return AgentPrompts.buildDeviceEnvironmentPrompt(
+            DevicePromptContext(
+                appVersion = BuildConfig.VERSION_NAME,
+                androidRelease = android.os.Build.VERSION.RELEASE,
+                sdkInt = android.os.Build.VERSION.SDK_INT,
+                manufacturer = android.os.Build.MANUFACTURER,
+                model = android.os.Build.MODEL,
+                abi = abi,
+                privilegeLevel = privilegeLevel,
+                shizukuBinderAlive = ShizukuBridge.isBinderAlive(),
+                artemisReady = ArtemisAccessibilityService.isConnected.value,
+                hasAndroidSdk = hasSdk,
+                javaHomePath = javaHome?.absolutePath,
+                androidSdkPath = androidSdkDir.absolutePath,
+                usrPath = usrDir.absolutePath,
+                homePath = homeDir.absolutePath,
+                installedTools = tools
+            )
+        )
     }
 
     /**

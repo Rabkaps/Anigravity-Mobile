@@ -20,3 +20,6 @@ npm-debug.log*
 # OS
 .DS_Store
 Thumbs.db
+
+# Local scratch specs
+SOLAR_THEME_WEB_SPEC.md

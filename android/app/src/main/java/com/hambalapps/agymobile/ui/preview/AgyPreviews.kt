@@ -18,10 +18,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import androidx.compose.ui.tooling.preview.PreviewParameterProvider
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.hambalapps.agymobile.data.engine.FloatingHudController
+import com.hambalapps.agymobile.data.engine.OverlayHudPhase
+import com.hambalapps.agymobile.data.engine.OverlayHudState
+import com.hambalapps.agymobile.data.engine.OverlayStepEntry
+import com.hambalapps.agymobile.data.engine.OverlayThemeColors
 import com.hambalapps.agymobile.data.acp.AcpConfigChoice
 import com.hambalapps.agymobile.data.acp.AcpConfigOption
 import com.hambalapps.agymobile.data.acp.HealthResponse
@@ -568,6 +575,193 @@ fun ExpressiveControlsPreview() {
                         onStop = {}
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun currentOverlayThemeColors(): OverlayThemeColors {
+    val activeScheme = MaterialTheme.colorScheme
+    return OverlayThemeColors(
+        surfaceArgb = activeScheme.surfaceContainer.toArgb(),
+        surfaceHighArgb = activeScheme.surfaceContainerHigh.toArgb(),
+        onSurfaceArgb = activeScheme.onSurface.toArgb(),
+        onSurfaceVariantArgb = activeScheme.onSurfaceVariant.toArgb(),
+        primaryArgb = activeScheme.primary.toArgb(),
+        onPrimaryArgb = activeScheme.onPrimary.toArgb(),
+        tertiaryArgb = activeScheme.tertiary.toArgb(),
+        outlineVariantArgb = activeScheme.outlineVariant.toArgb(),
+        errorArgb = activeScheme.error.toArgb()
+    )
+}
+
+@Composable
+private fun ArtemisHudPreviewItem(
+    label: String,
+    state: OverlayHudState
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        AndroidView(
+            factory = { ctx -> FloatingHudController(ctx).createPreviewView(state) }
+        )
+    }
+}
+
+@Preview(
+    name = "ARTEMIS HUD States",
+    showBackground = true,
+    widthDp = 412,
+    heightDp = 920
+)
+@Composable
+fun ArtemisHudStatesPreview(
+    @PreviewParameter(ThemeModeProvider::class) themeMode: PreviewThemeMode
+) {
+    AgyExpressiveTheme(
+        darkTheme = themeMode.darkTheme,
+        dynamicColor = false,
+        amoledDark = themeMode.amoledDark
+    ) {
+        val themeColors = currentOverlayThemeColors()
+        val sampleSteps = listOf(
+            OverlayStepEntry("Opened Settings", done = true),
+            OverlayStepEntry("Found Network & internet", done = true),
+            OverlayStepEntry("Tapping Wi-Fi toggle", done = false)
+        )
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                ArtemisHudPreviewItem(
+                    label = "Docked Orb · Observing",
+                    state = OverlayHudState(
+                        visible = true,
+                        docked = true,
+                        phase = OverlayHudPhase.OBSERVING,
+                        theme = themeColors
+                    )
+                )
+                ArtemisHudPreviewItem(
+                    label = "Compact Pill · Idle",
+                    state = OverlayHudState(
+                        visible = true,
+                        phase = OverlayHudPhase.IDLE,
+                        caption = "Ready",
+                        theme = themeColors
+                    )
+                )
+                ArtemisHudPreviewItem(
+                    label = "Compact Pill · Observing",
+                    state = OverlayHudState(
+                        visible = true,
+                        phase = OverlayHudPhase.OBSERVING,
+                        caption = "Opening Settings…",
+                        theme = themeColors
+                    )
+                )
+                ArtemisHudPreviewItem(
+                    label = "Compact Pill · Listening",
+                    state = OverlayHudState(
+                        visible = true,
+                        phase = OverlayHudPhase.LISTENING,
+                        caption = "Turn on Wi-Fi",
+                        voiceLevel = 0.72f,
+                        theme = themeColors
+                    )
+                )
+                ArtemisHudPreviewItem(
+                    label = "Compact Pill · Paused",
+                    state = OverlayHudState(
+                        visible = true,
+                        isPausedByUser = true,
+                        phase = OverlayHudPhase.PAUSED,
+                        caption = "You're in control",
+                        theme = themeColors
+                    )
+                )
+                ArtemisHudPreviewItem(
+                    label = "Expanded Quick-Drawer · Acting",
+                    state = OverlayHudState(
+                        visible = true,
+                        expanded = true,
+                        phase = OverlayHudPhase.ACTING,
+                        caption = "Tapping Wi-Fi",
+                        foregroundApp = "com.android.settings",
+                        voiceRepliesEnabled = true,
+                        stepLoopEnabled = true,
+                        recentSteps = sampleSteps,
+                        theme = themeColors
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Preview(
+    name = "ARTEMIS HUD Expanded",
+    showBackground = true,
+    widthDp = 390,
+    heightDp = 420
+)
+@Composable
+fun ArtemisHudExpandedPreview(
+    @PreviewParameter(ThemeModeProvider::class) themeMode: PreviewThemeMode
+) {
+    AgyExpressiveTheme(
+        darkTheme = themeMode.darkTheme,
+        dynamicColor = false,
+        amoledDark = themeMode.amoledDark
+    ) {
+        val themeColors = currentOverlayThemeColors()
+        val sampleSteps = listOf(
+            OverlayStepEntry("Opened Settings", done = true),
+            OverlayStepEntry("Found Network & internet", done = true),
+            OverlayStepEntry("Tapping Wi-Fi toggle", done = false)
+        )
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        FloatingHudController(ctx).createPreviewView(
+                            OverlayHudState(
+                                visible = true,
+                                expanded = true,
+                                phase = OverlayHudPhase.ACTING,
+                                caption = "Tapping Wi-Fi",
+                                foregroundApp = "com.android.settings",
+                                voiceRepliesEnabled = true,
+                                stepLoopEnabled = true,
+                                recentSteps = sampleSteps,
+                                theme = themeColors
+                            )
+                        )
+                    }
+                )
             }
         }
     }

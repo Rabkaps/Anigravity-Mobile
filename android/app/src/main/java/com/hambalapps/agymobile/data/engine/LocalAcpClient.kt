@@ -236,10 +236,11 @@ class LocalAcpClient(
         method: String,
         params: JsonObject,
         timeoutMs: Long = 120_000L,
-        skipAndroidMcp: Boolean = false
+        skipAndroidMcp: Boolean = false,
+        skipDevicePrompt: Boolean = skipAndroidMcp
     ): JsonElement = withContext(Dispatchers.IO) {
         val withMcp = if (skipAndroidMcp) params else maybeInjectAndroidMcp(method, params)
-        val finalParams = maybeInjectSystemPrompt(method, withMcp, skipDevicePrompt = skipAndroidMcp)
+        val finalParams = maybeInjectSystemPrompt(method, withMcp, skipDevicePrompt = skipDevicePrompt)
         val idNum = nextId.getAndIncrement()
         val idKey = idNum.toString()
         val deferred = CompletableDeferred<JsonElement>()
