@@ -15,6 +15,7 @@ import com.hambalapps.agymobile.data.acp.SessionSummary
 import com.hambalapps.agymobile.data.engine.GoogleLoginState
 import com.hambalapps.agymobile.data.engine.InstalledPluginInfo
 import com.hambalapps.agymobile.data.engine.MarketplaceCatalogItem
+import com.hambalapps.agymobile.data.engine.OverlayVoiceOption
 import com.hambalapps.agymobile.data.engine.SkillItemInfo
 import com.hambalapps.agymobile.data.local.AppPreferences
 import com.hambalapps.agymobile.data.local.ConnectionProfile
@@ -291,6 +292,8 @@ data class ChatUiState(
     val overlayAnnotationCount: Int = 0,
     val overlaySessionNoteCount: Int = 0,
     val overlaySavedAppMemory: Map<String, List<String>> = emptyMap(),
+    val overlayAvailableVoices: List<OverlayVoiceOption> = emptyList(),
+    val overlayTtsEngineLabel: String = "",
     val standaloneAgyVersion: String? = null,
     val standaloneProgress: Float? = null,
     val standaloneStatus: String? = null,

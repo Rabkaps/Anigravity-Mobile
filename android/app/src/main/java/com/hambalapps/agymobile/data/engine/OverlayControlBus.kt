@@ -73,6 +73,8 @@ data class OverlayHudState(
     val edgeAuraEnabled: Boolean = true,
     val tapRippleEnabled: Boolean = true,
     val voiceRepliesEnabled: Boolean = false,
+    val voiceName: String = "",
+    val voiceSpeechRate: Float = 1.05f,
     val stepLoopEnabled: Boolean = false,
     val annotations: List<ScreenAnnotation> = emptyList(),
     val theme: OverlayThemeColors = OverlayThemeColors()
@@ -239,14 +241,19 @@ object OverlayControlBus {
         edgeAura: Boolean,
         tapRipple: Boolean,
         voiceReplies: Boolean,
-        stepLoop: Boolean = _state.value.stepLoopEnabled
+        stepLoop: Boolean = _state.value.stepLoopEnabled,
+        voiceName: String = _state.value.voiceName,
+        voiceSpeechRate: Float = _state.value.voiceSpeechRate
     ) {
+        val clampedRate = voiceSpeechRate.coerceIn(0.75f, 1.50f)
         _state.update { current ->
             if (current.autoShowHud == autoShowHud &&
                 current.edgeAuraEnabled == edgeAura &&
                 current.tapRippleEnabled == tapRipple &&
                 current.voiceRepliesEnabled == voiceReplies &&
-                current.stepLoopEnabled == stepLoop
+                current.stepLoopEnabled == stepLoop &&
+                current.voiceName == voiceName &&
+                current.voiceSpeechRate == clampedRate
             ) {
                 current
             } else {
@@ -255,7 +262,9 @@ object OverlayControlBus {
                     edgeAuraEnabled = edgeAura,
                     tapRippleEnabled = tapRipple,
                     voiceRepliesEnabled = voiceReplies,
-                    stepLoopEnabled = stepLoop
+                    stepLoopEnabled = stepLoop,
+                    voiceName = voiceName,
+                    voiceSpeechRate = clampedRate
                 )
             }
         }

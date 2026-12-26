@@ -1011,6 +1011,7 @@ class ArtemisAccessibilityService : AccessibilityService() {
         if (trimmed.isEmpty()) return ArtemisActionOutcome(false, "Search text is empty")
         val limit = maxScrolls.coerceIn(1, 30)
         var prevSignature = ""
+        var unchangedScrolls = 0
 
         for (step in 0..limit) {
             if (OverlayControlBus.state.value.isPausedByUser) {
@@ -1063,13 +1064,22 @@ class ArtemisAccessibilityService : AccessibilityService() {
                 }
             }
 
-            val sig = computeUiTreeSignature(snap.nodes)
+            val sig = computeUiTreeSignature(
+                nodes = snap.nodes,
+                foregroundPackage = snap.foregroundPackage,
+                keyboardOpen = snap.keyboardOpen
+            )
             if (step > 0 && sig == prevSignature) {
-                return ArtemisActionOutcome(
-                    ok = false,
-                    message = "Reached end of list after $step scroll${if (step == 1) "" else "s"}; \"$trimmed\" not found.",
-                    method = "scrollToText"
-                )
+                unchangedScrolls++
+                if (unchangedScrolls >= 2) {
+                    return ArtemisActionOutcome(
+                        ok = false,
+                        message = "Reached end of list after $step scroll${if (step == 1) "" else "s"}; \"$trimmed\" not found.",
+                        method = "scrollToText"
+                    )
+                }
+            } else {
+                unchangedScrolls = 0
             }
             prevSignature = sig
 

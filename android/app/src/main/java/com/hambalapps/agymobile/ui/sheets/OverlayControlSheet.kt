@@ -2,6 +2,7 @@ package com.hambalapps.agymobile.ui.sheets
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,12 +24,15 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -38,8 +42,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import com.hambalapps.agymobile.data.engine.OverlayVoiceOption
 import com.hambalapps.agymobile.ui.desktop.AdaptiveSheetContainer
 import com.hambalapps.agymobile.ui.theme.M3ExpressiveShape
+import java.util.Locale
 
 @Composable
 fun OverlayControlSheet(
@@ -63,6 +69,13 @@ fun OverlayControlSheet(
     onToggleEdgeAura: (Boolean) -> Unit,
     onToggleTapRipple: (Boolean) -> Unit,
     onToggleVoiceReplies: (Boolean) -> Unit,
+    selectedVoiceName: String = "",
+    voiceSpeechRate: Float = 1.05f,
+    availableVoices: List<OverlayVoiceOption> = emptyList(),
+    ttsEngineLabel: String = "",
+    onSelectVoice: (String) -> Unit = {},
+    onChangeVoiceRate: (Float) -> Unit = {},
+    onTestVoice: () -> Unit = {},
     fastHudSessionEnabled: Boolean = true,
     onToggleFastHudSession: (Boolean) -> Unit = {},
     stepLoopEnabled: Boolean = false,
@@ -330,7 +343,7 @@ fun OverlayControlSheet(
                     )
                     HudToggleRow(
                         title = "Live step loop (1 move per frame)",
-                        subtitle = "Re-checks a fresh screen after every single action until the goal is done, paused, or unchanged (max 20 steps; auto-stops on Pause or screen off).",
+                        subtitle = "Re-checks a fresh screen after every single action until the goal is done, paused, or screen off (max 20 steps).",
                         checked = stepLoopEnabled,
                         onCheckedChange = onToggleStepLoop
                     )
@@ -348,10 +361,85 @@ fun OverlayControlSheet(
                     )
                     HudToggleRow(
                         title = "Voice replies (Read aloud)",
-                        subtitle = "Speak concise reply summaries via Android TTS while using other apps.",
+                        subtitle = "Speak concise reply summaries via smart Android neural TTS while using other apps.",
                         checked = voiceRepliesEnabled,
                         onCheckedChange = onToggleVoiceReplies
                     )
+                    if (voiceRepliesEnabled) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = M3ExpressiveShape.Medium,
+                            color = MaterialTheme.colorScheme.surfaceContainer
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Voice & Speed",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = ttsEngineLabel.ifBlank { "Auto-selecting best neural engine…" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = onTestVoice
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.VolumeUp,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.size(6.dp))
+                                        Text("Test Voice")
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = selectedVoiceName.isBlank(),
+                                        onClick = { onSelectVoice("") },
+                                        label = { Text("Auto (Best Neural)") }
+                                    )
+                                    availableVoices.forEach { voice ->
+                                        FilterChip(
+                                            selected = selectedVoiceName == voice.name,
+                                            onClick = { onSelectVoice(voice.name) },
+                                            label = { Text("${voice.label} · ${voice.badge}") }
+                                        )
+                                    }
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Speed · ${String.format(Locale.US, "%.2fx", voiceSpeechRate)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Slider(
+                                        value = voiceSpeechRate.coerceIn(0.75f, 1.50f),
+                                        onValueChange = onChangeVoiceRate,
+                                        valueRange = 0.75f..1.50f
+                                    )
+                                }
+                            }
+                        }
+                    }
                     HudToggleRow(
                         title = "Screen edge aura",
                         subtitle = "Subtle animated perimeter glow synced with your theme (including Solar phases).",

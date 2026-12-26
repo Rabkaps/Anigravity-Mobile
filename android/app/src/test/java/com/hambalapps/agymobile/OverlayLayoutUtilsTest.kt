@@ -156,6 +156,13 @@ class OverlayLayoutUtilsTest {
         val sigB = computeUiTreeSignature(nodes.take(1))
         assertEquals(sigA, computeUiTreeSignature(nodes))
         assertFalse(sigA == sigB)
+
+        val toggledNodes = nodes.mapIndexed { idx, n -> if (idx == 1) n.copy(checked = true) else n }
+        val focusedNodes = nodes.mapIndexed { idx, n -> if (idx == 0) n.copy(focused = true) else n }
+        assertFalse(sigA == computeUiTreeSignature(toggledNodes))
+        assertFalse(sigA == computeUiTreeSignature(focusedNodes))
+        assertFalse(sigA == computeUiTreeSignature(nodes, foregroundPackage = "com.android.settings"))
+        assertFalse(sigA == computeUiTreeSignature(nodes, keyboardOpen = true))
     }
 
     @Test

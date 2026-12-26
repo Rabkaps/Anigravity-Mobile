@@ -111,6 +111,10 @@ fun stripMarkdownForSpeech(raw: String, maxChars: Int = 280): String {
         .replace(Regex("```[\\s\\S]*?```"), " code block omitted. ")
         .replace(Regex("`([^`]+)`"), "$1")
         .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+        .replace(Regex("https?://\\S+"), "link")
+        .replace(Regex("/[A-Za-z0-9._/-]{20,}")) { match ->
+            match.value.substringAfterLast('/').ifBlank { "file" }
+        }
         .replace(Regex("[*_~>#]+"), " ")
         .replace(Regex("\\s+"), " ")
         .trim()
@@ -246,11 +250,17 @@ fun formatCompactUiTreeForPrompt(
 /**
  * Lightweight fingerprint of visible nodes used to detect end-of-list during `scrollToText`.
  */
-fun computeUiTreeSignature(nodes: List<ArtemisUiNode>): String {
-    if (nodes.isEmpty()) return "empty"
-    return nodes.take(80).joinToString("|") { n ->
-        "${n.text.orEmpty()}:${n.contentDesc.orEmpty()}:${n.bounds.left},${n.bounds.top}"
+fun computeUiTreeSignature(
+    nodes: List<ArtemisUiNode>,
+    foregroundPackage: String = "",
+    keyboardOpen: Boolean = false
+): String {
+    val header = "$foregroundPackage|kb=${if (keyboardOpen) 1 else 0}"
+    if (nodes.isEmpty()) return "$header|empty"
+    val body = nodes.take(80).joinToString("|") { n ->
+        "${n.text.orEmpty()}:${n.contentDesc.orEmpty()}:${n.bounds.left},${n.bounds.top}:${n.checked ?: ""}:${if (n.focused) 1 else 0}"
     }
+    return "$header|$body"
 }
 
 /**

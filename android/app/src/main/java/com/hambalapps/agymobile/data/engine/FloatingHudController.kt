@@ -29,8 +29,6 @@ import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -129,8 +127,6 @@ class FloatingHudController(private val context: Context) {
     // Voice I/O
     private var speechRecognizer: SpeechRecognizer? = null
     private var isListening = false
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
 
     fun attach() {
         mainHandler.post {
@@ -1418,53 +1414,29 @@ class FloatingHudController(private val context: Context) {
         }
     }
 
-    // ---- Optional Spoken Replies (`TextToSpeech`) ----
+    // ---- Optional Spoken Replies (`AndroidTtsManager`) ----
 
     private fun speakText(text: String) {
-        if (tts == null) {
-            tts = TextToSpeech(context) { status ->
-                ttsReady = status == TextToSpeech.SUCCESS
-                if (ttsReady) {
-                    tts?.language = Locale.getDefault()
-                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {
-                            OverlayControlBus.updateStep(OverlayHudPhase.SPEAKING, "Speaking…", recordHistory = false)
-                        }
-
-                        override fun onDone(utteranceId: String?) {
-                            OverlayControlBus.setVoiceLevel(0f)
-                            if (currentState.phase == OverlayHudPhase.SPEAKING) {
-                                OverlayControlBus.updateStep(OverlayHudPhase.IDLE, "Done", recordHistory = false)
-                            }
-                        }
-
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            OverlayControlBus.setVoiceLevel(0f)
-                            if (currentState.phase == OverlayHudPhase.SPEAKING) {
-                                OverlayControlBus.updateStep(OverlayHudPhase.IDLE, "Ready", recordHistory = false)
-                            }
-                        }
-                    })
-                    doSpeak(text)
+        AndroidTtsManager.speak(
+            context = context,
+            text = text,
+            preferredVoiceName = currentState.voiceName,
+            speechRate = currentState.voiceSpeechRate,
+            onStart = {
+                OverlayControlBus.setVoiceLevel(0.65f)
+                OverlayControlBus.updateStep(OverlayHudPhase.SPEAKING, "Speaking…", recordHistory = false)
+            },
+            onDone = {
+                OverlayControlBus.setVoiceLevel(0f)
+                if (currentState.phase == OverlayHudPhase.SPEAKING) {
+                    OverlayControlBus.updateStep(OverlayHudPhase.IDLE, "Done", recordHistory = false)
                 }
             }
-        } else if (ttsReady) {
-            doSpeak(text)
-        }
-    }
-
-    private fun doSpeak(text: String) {
-        mainHandler.post {
-            runCatching {
-                OverlayControlBus.setVoiceLevel(0.65f)
-                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "agy_hud_${System.currentTimeMillis()}")
-            }
-        }
+        )
     }
 
     private fun stopSpeaking() {
-        runCatching { tts?.stop() }
+        AndroidTtsManager.stop()
         if (currentState.phase == OverlayHudPhase.SPEAKING) {
             OverlayControlBus.setVoiceLevel(0f)
             OverlayControlBus.updateStep(OverlayHudPhase.IDLE, "Ready", recordHistory = false)
@@ -1472,10 +1444,7 @@ class FloatingHudController(private val context: Context) {
     }
 
     private fun shutdownTts() {
-        runCatching { tts?.stop() }
-        runCatching { tts?.shutdown() }
-        tts = null
-        ttsReady = false
+        AndroidTtsManager.stop()
     }
 
     private fun buildLayeredSurfaceDrawable(

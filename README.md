@@ -18,7 +18,7 @@ In simple words, this apps installs the offical agy cli on Android's native term
 
 ## Architecture
 
-- **`android/`** — Native Android app (`com.hambalapps.agymobile`, `v2.1.0-beta.3`, `minSdk 26`, `targetSdk 28` for native binary execution):
+- **`android/`** — Native Android app (`com.hambalapps.agymobile`, `v2.1.0-beta.4`, `minSdk 26`, `targetSdk 28` for native binary execution):
   - **Standalone On-Device Engine (`StandaloneEngineManager`):** Runs official `agy` natively on Android with its own bundled/downloaded runtime (no Termux or root required), with optional Termux/Shizuku/root (`su`) integration and optional remote PC/server mode.
   - **Rootless ARTEMIS Accessibility Engine & Native MCP (`ArtemisAccessibilityService`, `ArtemisBridgeServer`, `ArtemisMcpHandler`):** Exposes 17 `android_*` tools over a localhost-only native Kotlin Streamable HTTP MCP server (`POST /mcp`, auto-registered in `~/.gemini/config/mcp_config.json`, zero Node/`su`), plus the draggable Floating HUD, Set-of-Mark screen annotations, Fast HUD Flash/Helium side session, event-driven Live Step Loop, and per-app memory (`HudMemoryStore`).
   - **Material 3 Expressive & Adaptive UI:** Dynamic Color (Monet), optional AMOLED pure-black dark mode, 8-phase circadian Solar theme, desktop/tablet adaptive workspace, streaming chat & thinking pills, `/` slash command palette, tool call cards with inline screenshot previews, interactive Permission Request sheet, Diff/Artifact viewers, Session drawer, embedded terminal, and voice dictation.

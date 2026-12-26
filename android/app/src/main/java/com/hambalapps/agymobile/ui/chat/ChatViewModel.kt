@@ -25,6 +25,7 @@ import com.hambalapps.agymobile.data.acp.HealthResponse
 import com.hambalapps.agymobile.data.acp.PtyWebSocketClient
 import com.hambalapps.agymobile.data.engine.AgentForegroundService
 import com.hambalapps.agymobile.data.engine.AgentPrompts
+import com.hambalapps.agymobile.data.engine.AndroidTtsManager
 import com.hambalapps.agymobile.data.engine.ArtemisAccessibilityService
 import com.hambalapps.agymobile.data.engine.ArtemisMcpHandler
 import com.hambalapps.agymobile.data.engine.FastOverlayCommand
@@ -204,6 +205,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         overlaySavedAppMemory = mem.appNotes
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            AndroidTtsManager.availableVoices.collect { voices ->
+                _uiState.update { it.copy(overlayAvailableVoices = voices) }
+            }
+        }
+        viewModelScope.launch {
+            AndroidTtsManager.activeEngineLabel.collect { label ->
+                _uiState.update { it.copy(overlayTtsEngineLabel = label) }
             }
         }
         viewModelScope.launch {
@@ -432,7 +443,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     edgeAura = prefs.overlayEdgeAura,
                     tapRipple = prefs.overlayTapRipple,
                     voiceReplies = prefs.overlayVoiceReplies,
-                    stepLoop = prefs.overlayStepLoop
+                    stepLoop = prefs.overlayStepLoop,
+                    voiceName = prefs.overlayVoiceName,
+                    voiceSpeechRate = prefs.overlayVoiceRate
                 )
                 HudMemoryStore.setAppMemoryEnabled(prefs.overlayAppMemory)
                 _uiState.update { state ->
@@ -2902,6 +2915,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (sheet == ActiveSheet.DIFF) refreshDiff()
         if (sheet == ActiveSheet.AGENTS_MCP) refreshConfig()
+        if (sheet == ActiveSheet.OVERLAY_HUD) {
+            val prefs = _uiState.value.preferences
+            AndroidTtsManager.warmUp(
+                context = getApplication(),
+                preferredVoiceName = prefs?.overlayVoiceName.orEmpty(),
+                speechRate = prefs?.overlayVoiceRate ?: 1.05f
+            )
+        }
         _uiState.update { it.copy(activeSheet = sheet) }
     }
 
@@ -3140,7 +3161,57 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setOverlayVoiceReplies(enabled: Boolean) {
+        if (enabled) {
+            val prefs = _uiState.value.preferences
+            AndroidTtsManager.warmUp(
+                context = getApplication(),
+                preferredVoiceName = prefs?.overlayVoiceName.orEmpty(),
+                speechRate = prefs?.overlayVoiceRate ?: 1.05f
+            )
+        } else {
+            AndroidTtsManager.stop()
+        }
         viewModelScope.launch { settingsRepo.setOverlayVoiceReplies(enabled) }
+    }
+
+    fun setOverlayVoiceName(name: String) {
+        val clean = name.trim()
+        val cur = OverlayControlBus.state.value
+        OverlayControlBus.updatePreferences(
+            autoShowHud = cur.autoShowHud,
+            edgeAura = cur.edgeAuraEnabled,
+            tapRipple = cur.tapRippleEnabled,
+            voiceReplies = cur.voiceRepliesEnabled,
+            stepLoop = cur.stepLoopEnabled,
+            voiceName = clean,
+            voiceSpeechRate = cur.voiceSpeechRate
+        )
+        viewModelScope.launch { settingsRepo.setOverlayVoiceName(clean) }
+    }
+
+    fun setOverlayVoiceRate(rate: Float) {
+        val clamped = rate.coerceIn(0.75f, 1.50f)
+        val cur = OverlayControlBus.state.value
+        OverlayControlBus.updatePreferences(
+            autoShowHud = cur.autoShowHud,
+            edgeAura = cur.edgeAuraEnabled,
+            tapRipple = cur.tapRippleEnabled,
+            voiceReplies = cur.voiceRepliesEnabled,
+            stepLoop = cur.stepLoopEnabled,
+            voiceName = cur.voiceName,
+            voiceSpeechRate = clamped
+        )
+        viewModelScope.launch { settingsRepo.setOverlayVoiceRate(clamped) }
+    }
+
+    fun testOverlayVoice() {
+        val cur = OverlayControlBus.state.value
+        AndroidTtsManager.speak(
+            context = getApplication(),
+            text = "Hi, I'm Antigravity. Voice replies are ready.",
+            preferredVoiceName = cur.voiceName,
+            speechRate = cur.voiceSpeechRate
+        )
     }
 
     fun setOverlayFastSession(enabled: Boolean) {
@@ -3449,19 +3520,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
                     val fp = computeFrameFingerprint(
                         screenshotBase64 = attachedShot?.base64,
-                        uiTreeSignature = computeUiTreeSignature(snap?.nodes.orEmpty())
+                        uiTreeSignature = computeUiTreeSignature(
+                            nodes = snap?.nodes.orEmpty(),
+                            foregroundPackage = snap?.foregroundPackage.orEmpty(),
+                            keyboardOpen = snap?.keyboardOpen == true
+                        )
                     )
                     if (step > 1 && fp == prevFingerprint) {
                         unchangedCount++
-                        if (unchangedCount >= 2) {
-                            OverlayControlBus.updateStep(
-                                OverlayHudPhase.IDLE,
-                                "Screen unchanged — stopped",
-                                recordHistory = true
-                            )
-                            completedNormally = true
-                            break
-                        }
                     } else {
                         unchangedCount = 0
                     }
@@ -3479,7 +3545,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 step = step,
                                 maxSteps = maxSteps,
                                 goal = text,
-                                previousActionUnchanged = unchangedCount > 0
+                                unchangedStreak = unchangedCount
                             )
                         )
                     }

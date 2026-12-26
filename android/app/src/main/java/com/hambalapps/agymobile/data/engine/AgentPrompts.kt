@@ -153,14 +153,14 @@ object AgentPrompts {
         step: Int,
         maxSteps: Int,
         goal: String,
-        previousActionUnchanged: Boolean
+        unchangedStreak: Int = 0
     ): String = buildString {
         if (step == 1) {
             append("Command: ").append(goal).append("\n")
             append("[Live Step 1/$maxSteps: Take ONLY ONE informed action for the current screen (never batch multiple speculative moves). End your reply with either CONTINUE: <short status> if more steps are needed, or DONE: <short summary> if the goal is reached or you need user input.]")
         } else {
-            if (previousActionUnchanged) {
-                append("[RECOVERY: The screen did NOT change after your previous action. Do NOT repeat the exact same tap — try a different element/parent, scroll, dismiss keyboard/popup with KEYCODE_BACK, use a direct privileged command if applicable, or end with DONE: explaining what blocked you.]\n")
+            if (unchangedStreak >= 2) {
+                append("[Note: The UI snapshot looked similar for the last $unchangedStreak steps. If you are waiting on a slow load, toggling a control, or running a background/shell command, continue normally; if a previous tap had no effect, try an alternative element, scroll, or KEYCODE_BACK, or end with DONE: if blocked.]\n")
             }
             append("[Live Step $step/$maxSteps — fresh screen after previous action]\n")
             append("Goal: ").append(goal).append("\n")

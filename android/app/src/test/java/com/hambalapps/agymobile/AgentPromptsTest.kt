@@ -120,35 +120,36 @@ class AgentPromptsTest {
     }
 
     @Test
-    fun liveStepInstruction_addsRecoveryDirectiveOnlyWhenUnchanged() {
+    fun liveStepInstruction_addsSoftNoteOnlyAfterRepeatedUnchangedSteps() {
         val step1 = AgentPrompts.buildLiveStepInstruction(
             step = 1,
             maxSteps = 20,
             goal = "Open Wi-Fi",
-            previousActionUnchanged = false
+            unchangedStreak = 0
         )
         assertTrue(step1.contains("Live Step 1/20"))
         assertTrue(step1.contains("CONTINUE:"))
         assertTrue(step1.contains("DONE:"))
-        assertFalse(step1.contains("[RECOVERY:"))
+        assertFalse(step1.contains("[Note:"))
 
-        val step2Normal = AgentPrompts.buildLiveStepInstruction(
+        val step2Single = AgentPrompts.buildLiveStepInstruction(
             step = 2,
             maxSteps = 20,
             goal = "Open Wi-Fi",
-            previousActionUnchanged = false
+            unchangedStreak = 1
         )
-        assertTrue(step2Normal.contains("Live Step 2/20"))
-        assertFalse(step2Normal.contains("[RECOVERY:"))
+        assertTrue(step2Single.contains("Live Step 2/20"))
+        assertFalse(step2Single.contains("[Note:"))
 
-        val step2Stalled = AgentPrompts.buildLiveStepInstruction(
-            step = 2,
+        val step3Repeated = AgentPrompts.buildLiveStepInstruction(
+            step = 3,
             maxSteps = 20,
             goal = "Open Wi-Fi",
-            previousActionUnchanged = true
+            unchangedStreak = 2
         )
-        assertTrue(step2Stalled.contains("[RECOVERY:"))
-        assertTrue(step2Stalled.contains("Do NOT repeat the exact same tap"))
+        assertTrue(step3Repeated.contains("[Note:"))
+        assertTrue(step3Repeated.contains("continue normally"))
+        assertTrue(step3Repeated.contains("try an alternative element"))
     }
 
     @Test

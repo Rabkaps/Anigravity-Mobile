@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -77,6 +78,8 @@ data class AppPreferences(
     val overlayEdgeAura: Boolean = true,
     val overlayTapRipple: Boolean = true,
     val overlayVoiceReplies: Boolean = false,
+    val overlayVoiceName: String = "",
+    val overlayVoiceRate: Float = 1.05f,
     val overlayFastSession: Boolean = true,
     val overlayAppMemory: Boolean = true,
     val overlayStepLoop: Boolean = false,
@@ -116,6 +119,8 @@ class SettingsRepository(private val context: Context) {
         val OVERLAY_EDGE_AURA = booleanPreferencesKey("overlay_edge_aura")
         val OVERLAY_TAP_RIPPLE = booleanPreferencesKey("overlay_tap_ripple")
         val OVERLAY_VOICE_REPLIES = booleanPreferencesKey("overlay_voice_replies")
+        val OVERLAY_VOICE_NAME = stringPreferencesKey("overlay_voice_name")
+        val OVERLAY_VOICE_RATE = floatPreferencesKey("overlay_voice_rate")
         val OVERLAY_FAST_SESSION = booleanPreferencesKey("overlay_fast_session")
         val OVERLAY_APP_MEMORY = booleanPreferencesKey("overlay_app_memory")
         val OVERLAY_STEP_LOOP = booleanPreferencesKey("overlay_step_loop")
@@ -191,6 +196,8 @@ class SettingsRepository(private val context: Context) {
             overlayEdgeAura = prefs[Keys.OVERLAY_EDGE_AURA] ?: true,
             overlayTapRipple = prefs[Keys.OVERLAY_TAP_RIPPLE] ?: true,
             overlayVoiceReplies = prefs[Keys.OVERLAY_VOICE_REPLIES] ?: false,
+            overlayVoiceName = prefs[Keys.OVERLAY_VOICE_NAME] ?: "",
+            overlayVoiceRate = (prefs[Keys.OVERLAY_VOICE_RATE] ?: 1.05f).coerceIn(0.75f, 1.50f),
             overlayFastSession = prefs[Keys.OVERLAY_FAST_SESSION] ?: true,
             overlayAppMemory = prefs[Keys.OVERLAY_APP_MEMORY] ?: true,
             overlayStepLoop = prefs[Keys.OVERLAY_STEP_LOOP] ?: false,
@@ -357,6 +364,16 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setOverlayVoiceReplies(enabled: Boolean) {
         context.dataStore.edit { prefs -> prefs[Keys.OVERLAY_VOICE_REPLIES] = enabled }
+    }
+
+    suspend fun setOverlayVoiceName(name: String) {
+        context.dataStore.edit { prefs -> prefs[Keys.OVERLAY_VOICE_NAME] = name.trim() }
+    }
+
+    suspend fun setOverlayVoiceRate(rate: Float) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.OVERLAY_VOICE_RATE] = rate.coerceIn(0.75f, 1.50f)
+        }
     }
 
     suspend fun setOverlayFastSession(enabled: Boolean) {
